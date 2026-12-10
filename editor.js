@@ -218,6 +218,7 @@ PM.createEditor = (opts) => {
 
   window.addEventListener('keydown', (e) => {
     const el = e.target;
+    if (el.closest && el.closest('dialog[open]')) return; // keys in a settings dialog aren't editing
     if (el.matches && el.matches('input[type="text"], select, textarea')) {
       if (el.matches('input') && (e.key === 'Enter' || e.key === 'Escape')) el.blur();
       return;
@@ -288,15 +289,18 @@ PM.createEditor = (opts) => {
     onRefresh();
   }
 
+  // Game flies come and go all the time, so they stay out of the list:
+  // otherwise it grows and shrinks and the controls below it jump about.
   function refreshList() {
     ui.list.innerHTML = '';
-    if (!polygons().length) {
+    const drawn = polygons().filter((p) => !p.game);
+    if (!drawn.length) {
       const li = document.createElement('li');
       li.className = 'empty';
       li.textContent = 'Nothing drawn yet.';
       ui.list.append(li);
     }
-    for (const poly of polygons()) {
+    for (const poly of drawn) {
       const li = document.createElement('li');
       li.classList.toggle('selected', poly.id === selectedId);
       const swatch = document.createElement('span');

@@ -20,7 +20,7 @@ found from the camera.
 
 `shared.js` holds what all three need: the channel, saved state, and the
 homography maths. `editor.js` is the polygon drawing and editing tool used by
-all three pages. `style.css` is the shared styling.
+all three pages. `game.js` runs the fruit fly game. `style.css` is the shared styling.
 
 Polygons can be drawn and edited in **every** view. They are always stored in
 true-geometry coordinates: a corner clicked on the projector or on the camera
@@ -57,7 +57,8 @@ the projector and press <kbd>F</kbd> for fullscreen.
 2. **Mapping sets** — under *Mapping sets*, *Add set* creates another surface
    with its own A–D (each set has its own handle colour). New polygons join
    the active set; the dropdown under a selected polygon's name moves it to
-   another set. The active set is shared by all three pages, and grabbing any
+   another set. *Delete set* removes the active set (its polygons move to
+   another set; there must always be one). The active set is shared by all three pages, and grabbing any
    set's handle on any page makes that set active.
    On this page only, you can also drag a set's dashed outline (Edit tool) to
    move the whole set — its A–D and its polygons together. This only
@@ -106,8 +107,13 @@ the projector and press <kbd>F</kbd> for fullscreen.
    polygon's shape is never changed. To blow it up again, aim off it and
    back.
 
-   **Game:** press <kbd>T</kbd> (or *Game*) on a projector to keep four
-   pixel-art fruit flies hovering inside the active set's A–D area. Small
+   **Game:** press <kbd>T</kbd> (or *Game*) on a projector, or *Start / stop
+   game* on the geometry page, to put eight pixel-art fruit flies inside
+   the A–D area of every set that isn't a trap set (trap sets never get
+   flies of their own: flies only fly to them). *Add fly* (<kbd>A</kbd> on a projector, or the
+   button on the geometry page) puts one more fly on the active set. Each
+   set keeps its number of flies (shown next to it in the geometry page's
+   set list): a blown-up fly is replaced in the same set. Small
    flies need one pointer; big flies need two at once. Each needs holding
    for 1, 2 or 3 seconds. A white ring around a fly fills while enough
    pointers are on it, and drains when there are too few. A big fly with
@@ -115,10 +121,46 @@ the projector and press <kbd>F</kbd> for fullscreen.
    its pixels and is gone for good, and a new one appears somewhere else.
    The sprite is `FLY` in `shared.js`, two frames of text where each
    character is a colour from `FLY_COLORS`. Each sprite pixel is drawn
-   through the mapping, so the flies lie flat on the surface. Pressing <kbd>T</kbd> again removes the targets.
-   Settings are in `GAME` in `projector.js`. That projector tab decides when
-   targets blow up, because it sees every camera's pointers, so run the game
-   on one projector tab only.
+   through the mapping, so the flies lie flat on the surface. Pressing
+   *Game* again while a game is running removes every fly.
+   **Squishing:** with the camera in *Hand* mode (remembered per camera
+   view), touch a fly with any fingertip to squish it. The camera page draws
+   each tracked hand (green bones, white fingertips) and shows "Tracking N
+   hands", so you can see what the tracker sees. To find hands far from the camera,
+   the tracker only looks at the area the camera's ticked mapping sets cover,
+   plus a margin (the dashed green box), zoomed in; place the sets' A–D
+   handles on the camera image to make that area small. Untick sets the
+   camera doesn't need. *Hand zoom* (2× by default) goes further: it
+   cuts that area into overlapping tiles and searches each one, so a hand
+   looks 2 or 3 times bigger to the tracker; the status line shows how many
+   tiles. Higher zoom finds hands farther away but runs slower: it flattens over a splat and fades. Hovering the
+   mouse over a fly on the camera page (Edit tool) does the same, for
+   testing. Pointer beams still blow flies up as before.
+   **Traps:** on the geometry page, make a set active and tick *Trap set*.
+   Every shape drawn in that set (on any page) is then a trap. *Add trap*
+   (geometry page, or <kbd>P</kbd> on a projector) drops a new square trap
+   at a random clear spot in the trap set; press it again for more. While
+   there is a trap, every fly on a wall stays there for a random 4–25
+   seconds (`lingerMs`), then flies to whichever trap has the fewest flies
+   and hovers around it, just outside its edge. If its trap is deleted, it
+   moves to another. *Hide traps* (geometry page, or <kbd>V</kbd> on a
+   projector) stops projectors drawing the traps; they still work, and
+   the geometry and camera pages show them as a faint dashed outline. While a fly is still on its surface it is an ordinary
+   fly; once it is at the trap it can't be squished or hit by pointer tags:
+   only a laser pointer zaps it. Run a camera page in *Brightest spot* mode
+   and put the laser dot on a fly to blow it up; its set then spawns a new
+   fly. On top of that, while the trap exists an extra fly appears on a
+   random wall (a set with flies that isn't a trap set) every 1.5 seconds,
+   up to 40 alive in all (`streamMs` and `swarmMax`). A fly
+   is drawn on its own surface until it enters the trap set's A–D, then on
+   the trap's surface, so lay the sets out in the true geometry the way the
+   surfaces sit in the room. Delete every trap and the flies fly back to
+   where they were. Speed and timing are `trapSpeed`, `trapDelayMs`,
+   `hoverRadius`, `hoverSpeed` and `zapReach` in `GAME` in `game.js`.
+   Settings are in `GAME` in `game.js`. The game runs on whichever page you
+   are looking at (geometry, projector or camera): browsers pause background
+   tabs, so a hidden page hands the game over to a visible one. Only the
+   projector page hosting it draws the charge rings.
    Detection runs in `aruco.worker.js` using js-aruco2 (`vendor/`, MIT).
 6. **Several projectors or cameras** — the **＋** button next to the view
    selector opens another projector or camera in a new tab; the selector

@@ -13,6 +13,10 @@
   const setsEl = document.getElementById('sets');
   const setNameInput = document.getElementById('set-name');
   const detectedEl = document.getElementById('detected');
+  const gameBtn = document.getElementById('game');
+  const addFlyBtn = document.getElementById('addFly');
+  const trapEl = document.getElementById('trap');
+  const hideTrapsEl = document.getElementById('hideTraps');
 
   // The view: `zoom` is relative to "sheet fits the window"; (cx, cy) is the
   // true-geometry point at the centre of the canvas. s/ox/oy are derived.
@@ -85,7 +89,7 @@
     ctx.strokeStyle = '#3a414d';
     ctx.strokeRect(x0, y0, WORLD.w * view.s, WORLD.h * view.s);
 
-    PM.drawPolygons(ctx, toScreen, { selectedId: editor.selectedId });
+    PM.drawPolygons(ctx, toScreen, { selectedId: editor.selectedId, showHidden: true });
     editor.drawOverlay(ctx);
 
     // Reference points of every mapping set, active set on top
@@ -248,8 +252,8 @@
       swatch.style.cssText = `background:${set.color};border-radius:50%`;
       const name = document.createElement('span');
       name.className = 'name';
-      const count = geo().polygons.filter((p) => p.setId === set.id).length;
-      name.textContent = `${set.name} (${count})`;
+      const count = geo().polygons.filter((p) => p.setId === set.id && !p.game).length;
+      name.textContent = `${set.name} (${count})` + (set.flies ? ` · ${set.flies} ${set.flies === 1 ? 'fly' : 'flies'}` : '') + (set.trap ? ' · trap' : '');
       li.append(swatch, name);
       if (PM.sets().length > 1) {
         const del = document.createElement('button');
@@ -261,14 +265,20 @@
       li.onclick = () => editor.activate(set.id);
       setsEl.append(li);
     }
+    document.getElementById('delete-set').disabled = PM.sets().length < 2;
+    PM.refreshGameButtons(gameBtn, addFlyBtn);
+    trapEl.checked = !!active.trap;
+    hideTrapsEl.checked = !!geo().hideTraps;
     detectedEl.textContent = PM.describeDetections();
   }
 
   function removeSet(set) {
     const others = PM.sets().filter((s) => s !== set);
-    const mine = geo().polygons.filter((p) => p.setId === set.id);
+    if (!others.length) return;
+    const mine = geo().polygons.filter((p) => p.setId === set.id && !p.game);
     if (mine.length && !confirm(`Delete "${set.name}"? Its ${mine.length} polygon(s) will move to "${others[0].name}".`)) return;
     mine.forEach((p) => { p.setId = others[0].id; });
+    geo().polygons = geo().polygons.filter((p) => !(p.game && p.setId === set.id)); // its flies go with it
     geo().sets = others;
     if (state.active === set.id) PM.setActive(others[0].id);
     editor.changed();
@@ -286,6 +296,25 @@
     editor.activate(set.id);
   };
 
+  document.getElementById('delete-set').onclick = () => removeSet(PM.activeSet());
+
+  gameBtn.onclick = () => { PM.toggleGame(); editor.changed(); };
+  addFlyBtn.onclick = () => { PM.addFly(); editor.changed(); };
+  document.getElementById('addTrap').onclick = () => {
+    if (PM.addTrap()) editor.changed();
+    else alert('Tick "Trap set" on a mapping set first.');
+  };
+  hideTrapsEl.onchange = () => {
+    if (hideTrapsEl.checked) geo().hideTraps = true;
+    else delete geo().hideTraps;
+    editor.changed();
+  };
+  trapEl.onchange = () => {
+    if (trapEl.checked) PM.activeSet().trap = true;
+    else delete PM.activeSet().trap;
+    editor.changed();
+  };
+
   document.getElementById('reset-refs').onclick = () => {
     PM.activeSet().refs = PM.defaultRefs(PM.sets().indexOf(PM.activeSet()));
     editor.changed();
@@ -298,17 +327,52 @@
     editor.changed();
   };
 
+  // ---- Round: timer and score -------------------------------------------
+
+  const roundSecsEl = document.getElementById('round-secs');
+  const roundStatusEl = document.getElementById('round-status');
+  const publishRound = () => { PM.publish('round'); editor.changed(); PM.animate(render); };
+  roundSecsEl.onchange = () => { state.round.secs = +roundSecsEl.value; publishRound(); };
+  document.getElementById('round-start').onclick = () => { PM.startRound(); publishRound(); };
+  document.getElementById('round-stop').onclick = () => { PM.stopRound(); publishRound(); };
+  document.getElementById('reset-best').onclick = () => { Object.assign(state.round, { best: 0, newBest: false }); publishRound(); };
+  document.getElementById('add-timer').onclick = () => { PM.addWidget('timer'); editor.changed(); };
+  document.getElementById('add-score').onclick = () => { PM.addWidget('score'); editor.changed(); };
+  document.getElementById('add-start').onclick = () => { PM.addWidget('start'); editor.changed(); };
+
+  function refreshRound() {
+    const r = state.round;
+    if (document.activeElement !== roundSecsEl) {
+      if (![...roundSecsEl.options].some((o) => +o.value === r.secs)) roundSecsEl.add(new Option(`${r.secs} s`, r.secs));
+      roundSecsEl.value = String(r.secs);
+    }
+    const left = Math.ceil(PM.roundMsLeft() / 1000);
+    roundStatusEl.textContent = (r.running && r.waiting
+      ? 'Ready · the clock starts when a fly reaches a trap'
+      : r.running
+      ? `Running · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`
+      : r.endsAt ? `Time's up${r.newBest ? ' · new best!' : ''}` : 'Not running')
+      + `\nScore ${r.score} · Best ${r.best}`;
+    document.getElementById('round-start').textContent = r.running ? '↻ Restart' : '▶ Start round';
+    document.getElementById('round-stop').disabled = !r.running;
+  }
+  setInterval(refreshRound, 250);
+  refreshRound();
+
   // ---- Boot -------------------------------------------------------------
 
   PM.init((topic) => {
     editor.sync(topic);
     if (topic === 'detections') { detectedEl.textContent = PM.describeDetections(); render(); }
+    if (topic === 'round') { refreshRound(); render(); }
     PM.animate(render); // pulsing pointer beams and explosions
   }, () => {
     PM.publish('geometry');
     PM.publish('active');
+    PM.publish('round');
   });
 
+  PM.game.onStep(render); // redraw while this page hosts the game
   new ResizeObserver(render).observe(canvas);
   render();
 })();

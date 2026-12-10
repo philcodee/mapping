@@ -180,3 +180,195 @@ Detections: `progress`, `name`, `aim`.
 - Beam distances are in true-geometry units, not inches.
 - A geometry edit published by another page at the same moment can overwrite a toggle or explosion. The whole geometry is sent each time.
 - The game's charge rings show only on the projector tab running the game.
+
+---
+
+# Session log — 21 Nov 2026
+
+The changes made in this session, on top of `ee3d710` (Create netlify.toml). Nothing has been
+committed yet, so the Netlify site does not have any of this. Test on the local server (VS Code
+Live Server).
+
+## At a glance
+
+| Area | What changed |
+| --- | --- |
+| Game | Flies on **any number of sets**. **Add fly** (key A) adds one to the active set. Each set keeps its own count |
+| Game | Game controls (**Start / stop game**, **Add fly**) on the **geometry page** too |
+| Game | **Traps**: tick *Trap set* on a set. Any shape drawn in it is a trap, and every fly flies into the newest trap and is caught. Its wall spawns a replacement, which heads for the trap too |
+| Game | Game logic moved to **`game.js`** and runs on **whichever page is visible**. Background tabs are paused by the browser, which is why it used to stall when the projector was a hidden tab |
+| Game | **Squish**: a fingertip (Hand mode) or the mouse (camera page, Edit tool) on a fly squishes it, with a splat effect |
+| Sets | **Delete set** button on the geometry page. A deleted set's flies are removed; its other polygons move to another set |
+| Camera | Falls back to the default webcam when the saved one is gone. Errors now show their name, so the message is never blank |
+| Camera | **Hand mode is remembered** per camera view. It used to reset to "Pointer only" on every reload |
+| Camera | Hand tracking is drawn on the video (green bones, white fingertips), with "Tracking N hands" in the status line. Every fingertip counts |
+| Camera | For distant hands: 1920×1080 capture, lower detection thresholds, tracking cropped to the area the visible sets cover (dashed green box), and **Hand zoom** tiling (1×/2×/3×, default 2×) |
+
+## Files
+
+| File | Changes |
+| --- | --- |
+| `game.js` (new) | The whole game: spawning, beam charges, explosions, traps and flights, respawning. Hosted by one visible page at a time (`navigator.locks`); a page gives it up when hidden. Exposes `PM.game` |
+| `shared.js` | Game controls (`gameOn`, `toggleGame`, `addFly`, `refreshGameButtons`); fly flights (`flyCenter`, `flySet`, `flyPose` follows `flyTo`); `drawSquish`; flies of deleted sets dropped in `normalise`; flying flies can't be hit |
+| `projector.js` | Game logic removed (now in `game.js`); keeps the charge rings and the T / A keys |
+| `projector.html` | **Add fly** button; loads `game.js` |
+| `geometry.js`, `index.html` | **Game** section (start/stop, Add fly, Trap set); **Delete set**; fly count and "trap" in the set list; loads `game.js` |
+| `camera.js`, `camera.html` | Webcam fallback and error names; squishing; remembered Hand mode; hand skeleton overlay; every fingertip; crop and Hand zoom tiling; loads `game.js` |
+| `README.md` | Docs for all of the above |
+
+## Data
+
+Sets may now carry `flies` (how many flies the set keeps) and `trap` (shapes in it are traps).
+
+Fly polygons may now carry:
+
+```
+squished?                         squished by a fingertip (drawn as a splat, not a burst)
+flyTo?: { to, setId, start, end }  flying to a trap: from center to `to` between two Date.now() times
+```
+
+Camera view data: `mode` (detection mode) and `handZoom` are new. Projector view data no longer holds
+the game: `game`, `gameSet` and `gameCounts` are deleted when a projector page loads.
+
+## Tuning knobs
+
+| Constant | File | Controls |
+| --- | --- | --- |
+| `GAME` | `game.js` (was `projector.js`) | 2-player share, hold times, drain, respawn, fly sizes, `trapSpeed`, `trapDelayMs` |
+| `GAME_START_FLIES` | `shared.js` | Flies on the active set when the game starts (4) |
+| `SQUISH_COLOR` | `shared.js` | Splat colour |
+| `FINGERTIPS`, `HAND_MARGIN`, `TILE_OVERLAP`, `MAX_TILES` | `camera.js` | Hand tracking |
+
+## Testing status
+
+- `node --check` passes for every script.
+- **Headless Chrome** (DevTools protocol, fake webcam, throwaway profile):
+  - mouse squish on small and big flies
+  - Hand mode survives a reload, and the tracker loads and runs, with and without tiling
+  - traps with flies on two wall sets and the trap in a third: flies fly into the trap, are caught and replaced
+  - the same with the geometry tab in front and the projector tab hidden
+  - hosting moves to the projector when it is brought to the front
+- **Not tested with a real hand or projector.**
+
+## Known issues
+
+- **Distant hands are still not tracked reliably.** The user reported that the Hand zoom tiling
+  made tracking worse. It is still in, defaulting to 2×. Set Hand zoom to 1×, or remove the tiling
+  (`tilesFor`, `mergeHands`, `handTiles` in `camera.js`).
+- A fly is drawn on its own surface until it enters the trap set's A–D area, so sets must be laid out
+  in the true geometry the way the surfaces sit in the room.
+- Charge rings and "Needs 2 players" show only on a projector page that is hosting the game.
+- Run a show projector in its own window, not a background tab, so the browser never pauses it.
+
+---
+
+# Session log — 10 Dec 2026
+
+The changes made in this session, on top of the uncommitted work already in the tree (base commit
+`ee3d710`). Nothing has been committed yet, so the Netlify site does not have any of this.
+
+## At a glance
+
+| Area | What changed |
+| --- | --- |
+| Sound | **Fly buzz**: synthesized housefly buzz (from *Designing Sound*, Fig. 50.13, ported from a p5.js sketch). A set number of buzzes (0–8), each following a live fly and panned by its position; extras wander. Plays **only while a round's timer runs** |
+| Camera | Squash sound, Fly buzz and Trap swarm settings moved out of the sidebar into a **⚙ settings modal with tabs** |
+| Camera | Sound tabs show **where the sound is playing from** and whether the browser is blocking it |
+| Rounds | **Timed rounds** with score and best score. Start triggers the flies; the **clock waits until the first fly reaches a trap** |
+| Rounds | Projected **Timer**, **Scoreboard** and **Start button** panels in a pixel font, placed and dragged like polygons |
+| Rounds | **Laser start**: hold the laser on the projected Start button (~1.2 s) to start a round |
+| Visuals | Explosion shockwave is now a **stepped ring of pixel blocks** instead of a smooth circle |
+| Visuals | Detection marker is a **pixel-art fly swatter** instead of the crosshair |
+| Game | Flies leave the walls for a trap sooner (`lingerMs` 4–25 s → 0.5–6 s) |
+| UI | Helper paragraphs on the Geometry and Camera pages are **commented out** in the HTML (not deleted) |
+| Game | **The laser kills flies anywhere**: on the walls, flying in and at the trap, once held on a fly for 80 ms (`GAME.laserHoldMs`; gaps under 250 ms, `laserGapMs`, don't restart the hold). Previously it only worked at the trap |
+| Camera | **Stricter laser detection** (Brightest spot mode): only inside the camera's ticked walls' A–D; a bright area over 1.5% of the image is ignored as projector light; score is brightness or, for a red dot, redness (luma counted red at 30%). A line under Sensitivity says what the search sees |
+| Camera | Laser search reworked again: **brightness only** (the redness score picked up red reflections off the pointer); **Sensitivity** threshold now 255 → 55 on a curve (`laserFloor`), fine at the strict end, default 10 (253); only the **brightest spot and the bright pixels touching it** count; searched on a **480-wide** copy of the frame (`LASER_PROBE_W`), as at 160 wide a dot averaged away |
+| Rounds | The clock and the buzz now **start the moment a round starts** (the wait for the first fly to reach a trap is gone, now that walls can be played) |
+| Sound | **Start and end tones**: short square-wave arpeggios, rising (C5 E5 G5 C6) at the start of a round and falling (G5 E5 C5 G4) at time's up (`TONES` in `game.js`); played by the page running the game |
+| Camera | **Tones** tab in the ⚙ settings: on/off, volume (0–0.5, default 0.02), ▶ Start tone / ▶ End tone tests; saved as `pm:tones`. `settingsPanel` no longer needs a preset menu |
+| UI | **Dropdowns** get more padding and a custom arrow set in from the edge (`style.css`) |
+| Game | Laser **kill radius** doubled: 1.5 fly lengths (`GAME.zapReach`) |
+| Camera | Laser search **ignores steady light**: each camera keeps a slowly learned picture of the wall (`LASER_BG_SEC` 4 s) and only counts pixels `LASER_MIN_EXCESS` (25) brighter than usual. Stops projected handles, outlines and panels being taken for the laser (the "frozen swatter") |
+| Camera | An **exposure slider** was tried and removed (it did nothing on the user's Mac webcam and seemed to cost autofocus). Cameras briefly switched exposure, white balance and focus back to automatic when started; removed, as it undid the user's manual exposure |
+| Projector | The swatter for a **laser point is drawn in blues** on projectors (`SWATTER_COOL`): cameras were seeing the bright white/red projected swatter, taking it for the laser and holding it in place. A faint version was tried first and was too hard to see |
+| Camera | A camera tab opened **without `?view=`** while Camera 1 is open elsewhere moves to the next free number; a deliberate duplicate shows a warning on the video |
+| Camera | A camera tab **keeps detecting while hidden** (worker-driven loop, about 6 frames a second in a background tab instead of none), so two cameras can run as two tabs |
+
+## Files
+
+| File | Changes |
+| --- | --- |
+| `game.js` | Fly buzz engine (waveform, voices, random-walk behaviour, limiter), `PM.game.buzz` settings API, audio status publishing, scoring, round clock start/end, laser start button, shorter `lingerMs`, widgets excluded from traps |
+| `shared.js` | `round` topic and `startRound` / `stopRound` / `finishRound` / `startClock`; `addWidget`; pixel `FONT` and `drawWidget`; `startCharge` / `startUsed` for the laser button; pixel shockwave in `drawBurst`; swatter `drawDetection`; widgets ignored by `polygonsAt` |
+| `camera.html` | ⚙ button; `<dialog>` with Squash sound / Fly buzz / Trap swarm tabs; Buzzing flies − / ＋ stepper; audio status lines; helper text commented out |
+| `camera.js` | Dialog and tab wiring; Fly buzz panel; − / ＋ stepper; audio status; `settingsPanel` formatting (`data-scale`, decimals from step) and `api.keep`; widgets excluded from pointer-tag beams |
+| `index.html` | **Round** section: length, Start / Stop, status, ＋ Timer, ＋ Scoreboard, ＋ Start button (laser), Reset best; helper text commented out |
+| `geometry.js` | Round controls and status; redraws on `round` messages; re-broadcasts `round` on hello |
+| `camera.js` (later) | Hidden-tab fallback for the detection loop: `nextFrame()` plus a worker ticker |
+| `editor.js` | Keys pressed inside an open dialog are ignored (Backspace on a slider can't delete a polygon) |
+| `style.css` | Modal, tabs, column grid, stepper and status styles |
+| `sketch.js` | The p5.js "Insect Synthesis Lab" the buzz came from. Only the housefly engine was ported; the file was moved to the macOS Trash |
+
+## Data
+
+New shared, persisted topic `round` (BroadcastChannel and `localStorage` `pm:round`):
+
+```
+{ secs, running, waiting, endsAt, score, best, newBest }
+waiting   round started, clock not yet running (no fly at a trap yet)
+endsAt    Date.now() time the clock runs out (0 while waiting)
+```
+
+Polygons may carry `widget: 'timer' | 'score' | 'start'`: a 4-point rectangle drawn as a panel.
+Widgets can't be hit, squished, toggled, beamed at or used as traps.
+
+New `localStorage` keys: `pm:buzz` (buzz settings), `pm:audio` (which page plays sound and whether
+it is allowed), `pm:settings-tab` (last modal tab).
+
+## Behaviour
+
+- **Scoring**: +1 per fly that explodes while the clock runs, big or small, any way it is destroyed.
+  The page running the game counts it.
+- **Round flow**: Start (sidebar or laser) → flies start, Timer shows READY → first fly hovers at a
+  trap → clock starts, buzz starts → time up: flies stop, buzz stops, best score kept (TIME UP /
+  NEW BEST!). With no trap, the clock starts straight away. Stop ends a round without counting
+  it for the best score.
+- **Laser start button**: active only between rounds. After starting a round the laser must leave
+  and come back before it can count again. Flickers under 300 ms don't reset the charge.
+- **Buzz**: plays on the page running the game only, and only after that page has been clicked once
+  (browser autoplay rules). ▶ Test in the Fly buzz tab plays on the current page at any time.
+
+## Tuning knobs
+
+| Constant | File | Controls |
+| --- | --- | --- |
+| `GAME.buzzVoices` | `game.js` | Most buzzes the count allows (8) |
+| `GAME.lingerMs` | `game.js` | How long wall flies wait before flying to a trap (0.5–6 s) |
+| `BUZZ_DEFAULTS`, `BUZZ_PRESETS` | `game.js` | Buzz sound; presets other than *Big sluggish* are untested starting points |
+| `BUZZ_MAKEUP` | `game.js` | Buzz level boost before the limiter (3.2, about +10 dB) |
+| `START` | `shared.js` | Laser dwell (1200 ms) and flicker grace (300 ms) for the Start button |
+| `WIDGETS` | `shared.js` | Default size, colour and position of the Timer, Scoreboard and Start button |
+| `SWATTER`, `SWATTER_COLORS`, `SWATTER_PX` | `shared.js` | Swatter marker sprite |
+| `FONT` | `shared.js` | 3×5 pixel font (digits, `: ! - #` and the letters used) |
+
+## Testing status
+
+- `node --check` passes for every changed script.
+- **Headless Chrome** (DevTools protocol, throwaway profile):
+  - buzz voices start, follow the count, and stay silent before and after the round clock
+  - buzz output metered before and after the level fix (about −34 → −19 dBFS RMS)
+  - widgets added, round started, a burst scored, round ended with a new best
+  - clock waits at READY until a fly hovers at a trap (2.4 s in the test)
+  - laser start with a faked bright-spot detection, including the must-leave-first rule
+  - screenshots of the widgets, Start button and swatter marker
+- **Not tested with a real laser, camera, projector or speakers.** The buzz presets have not been
+  listened to.
+
+## Known issues
+
+- Sound plays only from the page running the game. If that's a projector window nobody has clicked,
+  the browser keeps it silent. The status line in the sound tabs says so.
+- The user reported **two** white explosion rings; only one is drawn per burst in the code. If two
+  still show, the same burst may be drawn from two mapping sets.
+- The projector's keyboard-shortcut strip was left as is (it hides in the clean view).

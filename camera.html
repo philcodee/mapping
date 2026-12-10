@@ -11,17 +11,18 @@
     <div class="row">
       <select id="view" title="Which camera this tab is"></select>
       <button id="new-view" title="Open another camera in a new tab" style="flex:none">＋</button>
+      <button id="settings-open" title="Game settings: squash sound, fly buzz, trap swarm" style="flex:none">⚙</button>
     </div>
     <nav>
       <a href="index.html" target="_blank">Geometry ↗</a>
       <a href="projector.html" target="_blank">Projector ↗</a>
       <a class="here" href="camera.html">Camera</a>
     </nav>
-    <p>For each mapping set, drag A–D onto the places in the camera image where its reference points really are. Polygons are overlaid on the video and can be drawn straight onto it; anything detected is mapped back into the true geometry.</p>
+    <!-- <p>For each mapping set, drag A–D onto the places in the camera image where its reference points really are. Polygons are overlaid on the video and can be drawn straight onto it; anything detected is mapped back into the true geometry.</p> -->
 
     <section>
       <h2>Mapping sets</h2>
-      <p>Tick the sets this camera can see. Click a name to make it the active set.</p>
+      <!-- <p>Tick the sets this camera can see. Click a name to make it the active set.</p> -->
       <ul id="sets" class="list" style="margin-top:8px"></ul>
       <label class="check" style="margin-top:8px"><input type="checkbox" id="grid" checked> Show the active set's grid</label>
     </section>
@@ -32,7 +33,7 @@
         <button id="tool-draw">Draw</button>
         <button id="tool-edit">Edit</button>
       </div>
-      <p id="hint" style="margin-top:8px"></p>
+      <!-- <p id="hint" style="margin-top:8px"></p> -->
     </section>
 
     <section>
@@ -64,15 +65,23 @@
         <option value="none">Pointer only</option>
         <option value="bright">Brightest spot (torch / laser)</option>
         <option value="motion">Motion</option>
-        <option value="hand">Hand (fingertip touches toggle polygons)</option>
+        <option value="hand">Hand (fingertips squish flies and toggle polygons)</option>
       </select>
+      <label class="check" style="margin-top:8px" title="Search the play area in zoomed-in tiles so far-away hands are found. Higher is slower.">Hand zoom
+        <select id="hand-zoom" style="width:auto">
+          <option value="1">1× (fastest)</option>
+          <option value="2">2×</option>
+          <option value="3">3× (farthest, slowest)</option>
+        </select>
+      </label>
       <label class="check" style="margin-top:8px"><input type="checkbox" id="tags"> Track pointer tags (ArUco 40, 41)</label>
       <label class="check" style="margin-top:8px">Sensitivity
         <input type="range" id="sensitivity" min="0" max="100" value="60">
       </label>
-      <p style="margin-top:8px">With the Edit tool, hovering over the image also sends that point, so you can test the mapping without a camera.</p>
-      <p style="margin-top:8px">Pointer tags cast a beam from their printed top edge to the first polygon edge in front of them. The projector draws the beam and highlights its target, pulsing faster the closer it is. Hold a beam on a polygon for a second (a ring fills at the hit point) to blow it up; it comes back a few seconds later. They work alongside any detection mode.</p>
-      <p style="margin-top:8px">In Hand mode, hold an index fingertip on a polygon for a moment to switch it on or off. Lift it off and back on to switch it again. Hand tracking loads from the internet the first time it is picked.</p>
+      <p id="laser-info" style="margin-top:6px"></p>
+      <!-- <p style="margin-top:8px">With the Edit tool, hovering over the image also sends that point, so you can test the mapping without a camera.</p> -->
+      <!-- <p style="margin-top:8px">Pointer tags cast a beam from their printed top edge to the first polygon edge in front of them. The projector draws the beam and highlights its target, pulsing faster the closer it is. Hold a beam on a polygon for a second (a ring fills at the hit point) to blow it up; it comes back a few seconds later. They work alongside any detection mode.</p> -->
+      <!-- <p style="margin-top:8px">In Hand mode, hold an index fingertip on a polygon for a moment to switch it on or off. Lift it off and back on to switch it again. Hand tracking loads from the internet the first time it is picked.</p> -->
     </section>
 
     <section>
@@ -84,7 +93,159 @@
   <main><canvas id="canvas"></canvas></main>
   <video id="video" playsinline muted hidden></video>
 
+  <!-- Game settings: opened with the ⚙ button. Each tab is a panel of
+       settings kept in game.js (see settingsPanel in camera.js). -->
+  <dialog id="settings" class="modal">
+    <header>
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="sound" class="active">Squash sound</button>
+        <button role="tab" data-tab="buzz">Fly buzz</button>
+        <button role="tab" data-tab="swarm">Trap swarm</button>
+        <button role="tab" data-tab="tones">Tones</button>
+      </div>
+      <button class="close" title="Close (Esc)">✕</button>
+    </header>
+
+    <section id="sound" class="panel" role="tabpanel">
+      <div class="row">
+        <label class="check" style="flex:1"><input type="checkbox" data-setting="on"> Play a sound when a fly bursts</label>
+        <select id="sound-preset" class="preset" title="Pick a starting sound, then fine-tune it below" style="width:auto"></select>
+        <button id="sound-test">▶ Test</button>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+          <label class="sound-slider">Volume <output></output>
+            <input type="range" data-setting="volume" min="0" max="1" step="0.01"></label>
+          <label class="sound-slider">Length <output></output>
+            <input type="range" data-setting="lengthMs" min="50" max="1500" step="10" data-unit=" ms"></label>
+          <label class="sound-slider">Softness <output></output>
+            <input type="range" data-setting="attackMs" min="1" max="120" step="1" data-unit=" ms" title="How gently the puff starts: short is a sharp pop, long is a soft whoosh"></label>
+          <label class="sound-slider">Hiss <output></output>
+            <input type="range" data-setting="bright" min="300" max="8000" step="50" data-unit=" Hz" title="Brightness at the start of the puff"></label>
+          <label class="sound-slider">Muffle <output></output>
+            <input type="range" data-setting="muffle" min="40" max="3000" step="10" data-unit=" Hz" title="Brightness at the end of the puff: lower is duller"></label>
+          <label class="sound-slider">Pitch <output></output>
+            <input type="range" data-setting="pitch" min="0.3" max="2" step="0.05" data-unit="×"></label>
+          <label class="sound-slider">Variety <output></output>
+            <input type="range" data-setting="vary" min="0" max="1" step="0.05" title="How much each puff differs from the last"></label>
+          <label class="sound-slider">Wetness <output></output>
+            <input type="range" data-setting="q" min="0.5" max="20" step="0.5" title="Filter resonance: higher sounds wetter and squishier"></label>
+          <label class="sound-slider">Thump <output></output>
+            <input type="range" data-setting="thump" min="0" max="1" step="0.05" title="A low thud under the sound, for a splat"></label>
+      </div>
+      <p class="audio-status"></p>
+    </section>
+
+    <section id="buzz" class="panel" role="tabpanel" hidden>
+      <div class="row">
+        <label class="check"><input type="checkbox" data-setting="on"> Flies buzz</label>
+        <span class="buzz-count" style="flex:1" title="How many buzzes play while a round's timer runs. They follow live flies while there are enough; the rest wander on their own.">Buzzing flies
+          <button type="button" data-step="-1" title="One fewer">−</button>
+          <output>0</output>
+          <button type="button" data-step="1" title="One more">＋</button>
+          <input type="hidden" data-setting="count" min="0" max="8" step="1">
+        </span>
+        <select class="preset" title="Pick a starting buzz, then fine-tune it below" style="width:auto"></select>
+        <button id="buzz-test">▶ Test</button>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+        <div>
+          <h3>Physiology</h3>
+          <label class="sound-slider">Wing frequency <output></output>
+            <input type="range" data-setting="wingFrequency" min="80" max="800" step="1" data-unit=" Hz" title="Wingbeats a second: low is a big sluggish fly, high a thin whine"></label>
+          <label class="sound-slider">Wing resonance <output></output>
+            <input type="range" data-setting="wingResonance" min="0.3" max="1.5" step="0.01" title="How the downstroke rings"></label>
+          <label class="sound-slider">Wing asymmetry <output></output>
+            <input type="range" data-setting="asymmetry" min="0.05" max="0.5" step="0.01" title="Shape of the wingbeat: how lopsided the up and down strokes are"></label>
+          <label class="sound-slider">Upstroke <output></output>
+            <input type="range" data-setting="upstrokeGain" min="0" max="4" step="0.05" title="Strength of the sharp upstroke click"></label>
+          <label class="sound-slider">Overshoot <output></output>
+            <input type="range" data-setting="overshootAmount" min="0" max="1.5" step="0.01" title="How far the downstroke overshoots"></label>
+          <label class="sound-slider">High-pass <output></output>
+            <input type="range" data-setting="highpass" min="50" max="2000" step="10" data-unit=" Hz" title="Cuts the low body of the sound: higher is thinner"></label>
+          <label class="sound-slider">Brightness <output></output>
+            <input type="range" data-setting="brightness" min="1000" max="10000" step="50" data-unit=" Hz" title="Low-pass cutoff the timbre moves around"></label>
+          <label class="sound-slider">Big fly pitch <output></output>
+            <input type="range" data-setting="bigFly" min="0.5" max="1" step="0.05" data-unit="×" title="Big (two-player) flies beat their wings this much slower"></label>
+        </div>
+        <div>
+          <h3>Behaviour</h3>
+          <label class="sound-slider">Restlessness <output></output>
+            <input type="range" data-setting="restlessness" min="0" max="1" step="0.01" title="Master amount of irregularity"></label>
+          <label class="sound-slider">Behaviour speed <output></output>
+            <input type="range" data-setting="behaviorSpeed" min="0.1" max="3" step="0.05" data-unit="×" title="How quickly the buzz changes"></label>
+          <label class="sound-slider">Wingbeat drift <output></output>
+            <input type="range" data-setting="pitchDrift" min="0" max="0.12" step="0.002" data-unit="%" data-scale="100" title="Largest wander in wingbeat pitch"></label>
+          <label class="sound-slider">Loudness flutter <output></output>
+            <input type="range" data-setting="intensityFlutter" min="0" max="1" step="0.01" title="How unsteady the loudness is"></label>
+          <label class="sound-slider">Timbre drift <output></output>
+            <input type="range" data-setting="timbreDrift" min="0" max="4000" step="50" data-unit=" Hz" title="How far the brightness wanders on its own"></label>
+          <label class="sound-slider">Burstiness <output></output>
+            <input type="range" data-setting="burstiness" min="0" max="1" step="0.01" title="Occasional sudden lurches in pitch and loudness"></label>
+        </div>
+        <div>
+          <h3>Position</h3>
+          <label class="sound-slider">Near / far <output></output>
+            <input type="range" data-setting="distanceAmount" min="0" max="1" step="0.01" title="How much each fly seems to come close (louder, brighter) and drift away"></label>
+          <label class="sound-slider">Near brightness <output></output>
+            <input type="range" data-setting="distanceBrightness" min="0" max="5000" step="50" data-unit=" Hz" title="How much brighter a near fly sounds"></label>
+          <label class="sound-slider">Pan width <output></output>
+            <input type="range" data-setting="panWidth" min="0" max="1" step="0.01" title="Left/right spread, from where each fly is across the sets"></label>
+          <label class="sound-slider">Volume <output></output>
+            <input type="range" data-setting="volume" min="0" max="0.25" step="0.005" title="Each fly's level"></label>
+        </div>
+      </div>
+      <p class="audio-status"></p>
+    </section>
+
+    <section id="swarm" class="panel" role="tabpanel" hidden>
+      <div class="row">
+        <!-- <p style="flex:1">How flies move while they hover round a trap. Changes apply straight away, even to flies already there.</p> -->
+        <select class="preset" title="Pick a starting style, then fine-tune it below" style="width:auto"></select>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+          <label class="sound-slider">Speed <output></output>
+            <input type="range" data-setting="speed" min="0.2" max="5" step="0.1" data-unit=" fly/s" title="Typical speed round the trap, in fly lengths a second"></label>
+          <label class="sound-slider">Speed changes <output></output>
+            <input type="range" data-setting="speedVar" min="0" max="1" step="0.05" title="How much faster or slower each stretch of flying is"></label>
+          <label class="sound-slider">Change every <output></output>
+            <input type="range" data-setting="changeSec" min="0.2" max="5" step="0.1" data-unit=" s" title="How often a fly picks a new speed and direction (each time is randomised around this)"></label>
+          <label class="sound-slider">Turn back <output></output>
+            <input type="range" data-setting="reverse" min="0" max="1" step="0.05" title="Chance of reversing direction at each change"></label>
+          <label class="sound-slider">Dashes <output></output>
+            <input type="range" data-setting="darts" min="0" max="1" step="0.05" title="Chance of a sudden quick dash at each change"></label>
+          <label class="sound-slider">Dash speed <output></output>
+            <input type="range" data-setting="dartBoost" min="1.5" max="10" step="0.5" data-unit="×" title="How much faster a dash is than the typical speed"></label>
+          <label class="sound-slider">Roam <output></output>
+            <input type="range" data-setting="roam" min="0" max="1" step="0.05" title="How far flies wander over the trap's surface: 0 stays on the trap, 1 goes anywhere on it"></label>
+          <label class="sound-slider">Roam every <output></output>
+            <input type="range" data-setting="roamSec" min="0.5" max="10" step="0.5" data-unit=" s" title="How often a fly heads somewhere new (shorter is faster roaming)"></label>
+          <label class="sound-slider">In &amp; out <output></output>
+            <input type="range" data-setting="radiusVar" min="0" max="1.5" step="0.05" title="How far in towards and out from the point it circles a fly drifts"></label>
+          <label class="sound-slider">Buzz <output></output>
+            <input type="range" data-setting="jitter" min="0" max="1" step="0.05" title="Fast jittery shaking on top of the flight"></label>
+      </div>
+    </section>
+    <section id="tones" class="panel" role="tabpanel" hidden>
+      <div class="row">
+        <label class="check" style="flex:1"><input type="checkbox" data-setting="on"> Play a tone when a round starts and ends</label>
+        <button id="tone-start-test">▶ Start tone</button>
+        <button id="tone-end-test">▶ End tone</button>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+        <label class="sound-slider">Volume <output></output>
+          <input type="range" data-setting="volume" min="0" max="0.5" step="0.01" title="Loudness of both tones"></label>
+      </div>
+      <p class="audio-status"></p>
+    </section>
+  </dialog>
+
+
   <script src="shared.js"></script>
+  <script src="game.js"></script>
   <script src="editor.js"></script>
   <script src="camera.js"></script>
 </body>

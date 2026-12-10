@@ -37,6 +37,26 @@
 
 (() => {
   const { state } = PM;
+
+  // Camera tabs on the same view number mirror each other (same webcam,
+  // calibration and mode), so a second camera opened from a link, without a
+  // ?view= of its own, moves itself to the next free number instead of
+  // silently sharing (and overwriting) Camera 1. Each camera tab says it's
+  // alive in localStorage a couple of times a second (see beat() in tick).
+  const ALIVE = 'pm:camera-alive:';
+  const me = PM.uid();
+  const aliveElsewhere = (id) => {
+    try {
+      const a = JSON.parse(localStorage.getItem(ALIVE + id));
+      return !!a && a.tab !== me && Date.now() - a.t < 2500;
+    } catch (err) { return false; }
+  };
+  if (!new URLSearchParams(location.search).get('view') && aliveElsewhere('1')) {
+    let n = 2;
+    while (aliveElsewhere(String(n))) n++;
+    location.replace(`${location.pathname}?view=${n}`);
+    return;
+  }
   const canvas = document.getElementById('canvas');
   const video = document.getElementById('video');
   const startBtn = document.getElementById('start');
@@ -49,12 +69,31 @@
   const gridEl = document.getElementById('grid');
   const rotateEl = document.getElementById('rotate');
   const tagsEl = document.getElementById('tags');
+  const zoomEl = document.getElementById('hand-zoom');
+  const laserInfoEl = document.getElementById('laser-info');
   const view = PM.openView('camera');
+  let beatAt = 0, otherAt = 0; // last heartbeat; last time another tab had this view
+  function beat() {
+    const now = Date.now();
+    if (now - beatAt < 400) return;
+    beatAt = now;
+    if (aliveElsewhere(view.id)) otherAt = now;
+    try { localStorage.setItem(ALIVE + view.id, JSON.stringify({ tab: me, t: now })); } catch (err) { /* storage unavailable */ }
+  }
+  window.addEventListener('pagehide', () => {
+    try {
+      const a = JSON.parse(localStorage.getItem(ALIVE + view.id));
+      if (a && a.tab === me) localStorage.removeItem(ALIVE + view.id);
+    } catch (err) { /* nothing saved */ }
+  });
 
   // Small offscreen copy of each frame for the pixel-based detectors.
   const probe = document.createElement('canvas');
   const probeCtx = probe.getContext('2d', { willReadFrequently: true });
   const PROBE_W = 160;
+  // Laser search uses a sharper copy: shrunk to 160 wide, a laser dot is
+  // under a pixel and averages away into the wall around it.
+  const LASER_PROBE_W = 480;
 
   let stream = null;
   let frame = { x: 0, y: 0, w: 1, h: 1 }; // where the video is drawn on the canvas
@@ -96,16 +135,26 @@
 
   // ---- Webcam -----------------------------------------------------------
 
+  const openCamera = (device) => navigator.mediaDevices.getUserMedia({
+    video: {
+      width: { ideal: 1920 }, // more pixels help hand tracking at a distance
+      height: { ideal: 1080 },
+      ...(device ? { deviceId: { exact: device } } : { facingMode: 'environment' }),
+    },
+    audio: false,
+  });
+
   async function start() {
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          ...(view.data().device ? { deviceId: { exact: view.data().device } } : { facingMode: 'environment' }),
-        },
-        audio: false,
-      });
+      try {
+        stream = await openCamera(view.data().device);
+      } catch (err) {
+        // The remembered webcam is gone (unplugged, or its id changed): use the default.
+        if (!view.data().device || !['OverconstrainedError', 'NotFoundError'].includes(err.name)) throw err;
+        view.data().device = '';
+        view.save();
+        stream = await openCamera('');
+      }
       video.srcObject = stream;
       await video.play();
       await listDevices(); // labels are only available once permission is granted
@@ -114,7 +163,7 @@
     } catch (err) {
       stream = null;
       statusEl.textContent = navigator.mediaDevices
-        ? `Could not start the webcam: ${err.message}`
+        ? `Could not start the webcam: ${[err.name, err.message, err.constraint && `(constraint: ${err.constraint})`].filter(Boolean).join(' — ')}`
         : 'Webcam access needs a secure page — serve this folder from http://localhost.';
     }
   }
@@ -124,6 +173,7 @@
     stream = null;
     video.srcObject = null;
     prevLuma = null;
+    laserBg = null;
     startBtn.textContent = 'Start webcam';
   }
 
@@ -164,11 +214,29 @@
   startBtn.onclick =() => (stream ? stop() : start());
   document.getElementById('reset').onclick = () => view.resetQuad(PM.activeSet());
   PM.bindViewControls(view, 'Camera', document.getElementById('view'), document.getElementById('new-view'));
+  // Each camera view remembers its detection mode.
+  if (view.data().mode && [...modeEl.options].some((o) => o.value === view.data().mode)) modeEl.value = view.data().mode;
+  // Each pixel mode starts at its own sensitivity: a laser dot needs a low
+  // one, or bright patches of the projection count as the dot.
+  const SENSITIVITY = { bright: 10, motion: 60 }; // bright 10: threshold 253 of 255
+  const defaultSensitivity = () => {
+    if (SENSITIVITY[modeEl.value] != null) sensitivityEl.value = SENSITIVITY[modeEl.value];
+  };
+  defaultSensitivity();
   modeEl.onchange = () => {
     prevLuma = null;
+    laserBg = null;
     handPoints = [];
+    handLandmarks = [];
+    view.data().mode = modeEl.value;
+    view.save();
+    defaultSensitivity();
     if (modeEl.value === 'hand') loadHands();
   };
+
+  if (modeEl.value === 'hand') setTimeout(loadHands); // carry on in Hand mode after a reload
+  zoomEl.value = String(view.data().handZoom || 2);
+  zoomEl.onchange = () => { view.data().handZoom = Number(zoomEl.value); view.save(); };
 
   // ---- Detection --------------------------------------------------------
 
@@ -180,9 +248,9 @@
     return raw.map(([x, y]) => (rotated() ? [1 - x, 1 - y] : [x, y]));
   }
 
-  // The current frame, shrunk to PROBE_W wide, as luma values (raw frame).
-  function readLuma() {
-    const pw = PROBE_W, ph = Math.max(1, Math.round((PROBE_W * video.videoHeight) / video.videoWidth));
+  // The current frame, shrunk to `width` wide, as luma values (raw frame).
+  function readLuma(width = PROBE_W) {
+    const pw = width, ph = Math.max(1, Math.round((width * video.videoHeight) / video.videoWidth));
     if (probe.width !== pw || probe.height !== ph) { probe.width = pw; probe.height = ph; prevLuma = null; }
     probeCtx.drawImage(video, 0, 0, pw, ph);
     const rgba = probeCtx.getImageData(0, 0, pw, ph).data;
@@ -284,7 +352,7 @@
       const c = PM.applyHomography(m.camToWorld, t.c), top = PM.applyHomography(m.camToWorld, t.top);
       if (!c || !top) continue;
       const heading = Math.atan2(top[1] - c[1], top[0] - c[0]);
-      const polygons = state.geometry.polygons.filter((p) => p.setId === m.set.id && !PM.isGone(p));
+      const polygons = state.geometry.polygons.filter((p) => p.setId === m.set.id && !p.widget && !PM.isGone(p) && !p.flyTo);
       const hit = PM.castBeam(c, heading, polygons, Math.hypot(top[0] - c[0], top[1] - c[1]));
       const charge = holdAim(id, hit, now);
       out.push({
@@ -303,10 +371,15 @@
 
   const MP_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
   const HAND_MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-  const INDEX_TIP = 8; // landmark number of the index fingertip
-  let hands = null;    // the HandLandmarker, once loaded
+  const FINGERTIPS = [4, 8, 12, 16, 20]; // landmark numbers: thumb, index, middle, ring, little
+  // Bones between landmarks, for drawing the tracked hand.
+  const HAND_BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
+    [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
+  let hands = null;    // the HandLandmarker (video mode, follows hands), once loaded
+  let handTiles = null; // a second one in image mode, for searching zoomed-in tiles
   let handsLoading = null;
-  let handPoints = []; // fingertips in the latest processed frame (raw frame)
+  let handPoints = []; // every fingertip in the latest processed frame (raw frame)
+  let handLandmarks = []; // all 21 points of each hand, raw frame
   let lastVideoTime = -1;
 
   function loadHands() {
@@ -315,12 +388,17 @@
     handsLoading = (async () => {
       const { FilesetResolver, HandLandmarker } = await import(`${MP_BASE}/vision_bundle.mjs`);
       const fileset = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
-      const create = (delegate) => HandLandmarker.createFromOptions(fileset, {
+      const create = (delegate, runningMode = 'VIDEO') => HandLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: HAND_MODEL, delegate },
-        runningMode: 'VIDEO',
+        runningMode,
         numHands: 4,
+        // Lower than the defaults (0.5), so small, distant hands still count.
+        minHandDetectionConfidence: 0.3,
+        minHandPresenceConfidence: 0.3,
+        minTrackingConfidence: 0.3,
       });
       hands = await create('GPU').catch(() => create('CPU'));
+      handTiles = await create('GPU', 'IMAGE').catch(() => create('CPU', 'IMAGE'));
       statusEl.textContent = '';
     })().catch((err) => {
       statusEl.textContent = `Could not load hand tracking: ${err.message}`;
@@ -328,14 +406,126 @@
     });
   }
 
+  // The tracker shrinks its input to about 192 px to find palms, so a far-off
+  // hand in the full frame is only a few pixels wide. It is given just the
+  // part of the frame the visible mapping sets cover (plus a margin, for
+  // wrists and arms), zoomed in. `handCrop` is that area, normalised to the
+  // raw frame.
+  const HAND_MARGIN = 0.25; // of the crop's size, on each side
+  const handCanvas = document.createElement('canvas');
+  const handCtx = handCanvas.getContext('2d');
+  let handCrop = { x: 0, y: 0, w: 1, h: 1 };
+
+  function cropForHands() {
+    const pts = view.visibleSets().flatMap((set) => view.quad(set))
+      .map(([x, y]) => (rotated() ? [1 - x, 1 - y] : [x, y])); // quads are in the displayed frame
+    if (!pts.length) return { x: 0, y: 0, w: 1, h: 1 };
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const mx = (x1 - x0) * HAND_MARGIN, my = (y1 - y0) * HAND_MARGIN;
+    x0 = Math.max(0, x0 - mx); x1 = Math.min(1, x1 + mx);
+    y0 = Math.max(0, y0 - my); y1 = Math.min(1, y1 + my);
+    if (x1 - x0 < 0.05 || y1 - y0 < 0.05) return { x: 0, y: 0, w: 1, h: 1 };
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  // Hand zoom > 1 cuts the crop into overlapping, roughly square tiles,
+  // about 1/zoom of its shorter side each, and searches every tile on its
+  // own: a hand looks `zoom` times bigger to the tracker, at the cost of one
+  // search per tile. Hands found twice where tiles overlap are merged.
+  const TILE_OVERLAP = 0.2; // of a tile's size, added on each side
+  const MAX_TILES = 12;
+  const handZoom = () => Number(zoomEl.value) || 1;
+
+  function tilesFor(c, vw, vh, zoom) {
+    const cw = c.w * vw, ch = c.h * vh, side = Math.min(cw, ch) / zoom;
+    let cols = Math.max(1, Math.round(cw / side)), rows = Math.max(1, Math.round(ch / side));
+    while (cols * rows > MAX_TILES) { if (cols >= rows) cols--; else rows--; }
+    const tw = c.w / cols, th = c.h / rows, ox = tw * TILE_OVERLAP, oy = th * TILE_OVERLAP;
+    const tiles = [];
+    for (let r = 0; r < rows; r++) {
+      for (let k = 0; k < cols; k++) {
+        const x0 = Math.max(0, c.x + k * tw - ox), y0 = Math.max(0, c.y + r * th - oy);
+        const x1 = Math.min(1, c.x + (k + 1) * tw + ox), y1 = Math.min(1, c.y + (r + 1) * th + oy);
+        tiles.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+      }
+    }
+    return tiles;
+  }
+
+  // Run one tracker call on an area of the frame (normalised to the raw
+  // frame); returns each hand's 21 points in the raw frame, plus how far the
+  // hand sits from the area's edge (a hand cut off by the edge scores low).
+  function handsIn(area, detectFn) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const sw = Math.max(1, Math.round(area.w * vw)), sh = Math.max(1, Math.round(area.h * vh));
+    if (handCanvas.width !== sw || handCanvas.height !== sh) { handCanvas.width = sw; handCanvas.height = sh; }
+    handCtx.drawImage(video, area.x * vw, area.y * vh, sw, sh, 0, 0, sw, sh);
+    return detectFn(handCanvas).landmarks.map((lm) => ({
+      points: lm.map((p) => [area.x + p.x * area.w, area.y + p.y * area.h]),
+      margin: Math.min(...lm.map((p) => Math.min(p.x, 1 - p.x, p.y, 1 - p.y))),
+    }));
+  }
+
+  // Keep one copy of each hand: two hands whose wrists are closer than half
+  // a hand's length are the same one, seen in two tiles.
+  function mergeHands(found) {
+    const out = [];
+    for (const h of found.sort((a, b) => b.margin - a.margin)) {
+      const [w, m] = [h.points[0], h.points[9]];
+      const size = Math.hypot(m[0] - w[0], m[1] - w[1]);
+      if (!out.some((o) => Math.hypot(o.points[0][0] - w[0], o.points[0][1] - w[1]) < size * 0.5)) out.push(h);
+    }
+    return out;
+  }
+
   function detectHands() {
     if (!hands) return [];
     if (video.currentTime !== lastVideoTime) { // only new frames
       lastVideoTime = video.currentTime;
-      const result = hands.detectForVideo(video, performance.now());
-      handPoints = result.landmarks.map((lm) => [lm[INDEX_TIP].x, lm[INDEX_TIP].y]);
+      const c = (handCrop = cropForHands());
+      const zoom = handZoom();
+      let found, tiles = 1;
+      if (zoom > 1 && handTiles) {
+        const list = tilesFor(c, video.videoWidth, video.videoHeight, zoom);
+        tiles = list.length;
+        found = mergeHands(list.flatMap((t) => handsIn(t, (img) => handTiles.detect(img))));
+      } else {
+        found = handsIn(c, (img) => hands.detectForVideo(img, performance.now()));
+      }
+      handLandmarks = found.map((h) => h.points);
+      handPoints = handLandmarks.flatMap((lm) => FINGERTIPS.map((i) => lm[i]));
+      const n = handLandmarks.length;
+      statusEl.textContent = `Tracking ${n} hand${n === 1 ? '' : 's'}` + (tiles > 1 ? ` · ${tiles} tiles` : '');
     }
     return handPoints;
+  }
+
+  // The tracked hands over the video: bones, joints and big fingertips.
+  function drawHands(ctx) {
+    if (modeEl.value !== 'hand' || !live()) return;
+    const at = ([x, y]) => toPx(rotated() ? [1 - x, 1 - y] : [x, y]);
+    ctx.save();
+    // The area the tracker looks at.
+    const c = handCrop, a = at([c.x, c.y]), b = at([c.x + c.w, c.y + c.h]);
+    ctx.setLineDash([6, 6]);
+    ctx.strokeStyle = 'rgba(0, 230, 118, 0.6)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
+    ctx.setLineDash([]);
+    for (const lm of handLandmarks) {
+      const px = lm.map(at);
+      ctx.strokeStyle = '#00e676';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      for (const [a, b] of HAND_BONES) { ctx.moveTo(...px[a]); ctx.lineTo(...px[b]); }
+      ctx.stroke();
+      ctx.fillStyle = '#00e676';
+      for (const p of px) { ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, Math.PI * 2); ctx.fill(); }
+      ctx.fillStyle = '#fff';
+      for (const i of FINGERTIPS) { ctx.beginPath(); ctx.arc(px[i][0], px[i][1], 7, 0, Math.PI * 2); ctx.fill(); }
+    }
+    ctx.restore();
   }
 
   // ---- Touch to toggle ----------------------------------------------------
@@ -352,7 +542,7 @@
     const touching = new Map();
     for (const f of found) {
       if (f.source !== 'hand') continue;
-      for (const d of f.ds) for (const poly of PM.polygonsAt(d)) touching.set(poly.id, poly);
+      for (const d of f.ds) for (const poly of PM.polygonsAt(d)) if (!poly.game) touching.set(poly.id, poly); // flies are the game's
     }
 
     let changed = false;
@@ -376,7 +566,7 @@
     for (const f of found) {
       if (f.source !== 'hand') continue;
       for (const d of f.ds) {
-        const p = Math.max(0, ...PM.polygonsAt(d).map((poly) => {
+        const p = Math.max(0, ...PM.polygonsAt(d).filter((poly) => !poly.game).map((poly) => {
           const t = dwell.get(poly.id);
           return t && !t.done ? Math.min(1, (now - t.since) / DWELL_MS) : 0;
         }));
@@ -386,21 +576,137 @@
     }
   }
 
+  // ---- Squishing flies ---------------------------------------------------
+  // A fingertip (Hand mode) or the mouse (Edit tool) on a fly squishes it.
+
+  function squishTouch(found) {
+    const now = Date.now();
+    let changed = false;
+    for (const f of found) {
+      if (f.source !== 'hand' && f.source !== 'pointer') continue;
+      for (const d of f.ds) {
+        for (const fly of PM.polygonsAt(d)) {
+          if (!fly.game) continue;
+          fly.explodedAt = now;
+          fly.squished = true;
+          changed = true;
+        }
+      }
+    }
+    if (changed) PM.publish('geometry');
+  }
+
   // ---- Pixel detectors ----------------------------------------------------
 
   // Returns one point normalised to the raw video frame, or null.
+  // Brightness a laser pixel needs, from the Sensitivity slider (0..1):
+  // 255 at 0, 55 at 1, changing slowly near the top so the strict end can be
+  // set finely.
+  const laserFloor = (s) => 255 - 200 * s * s;
+
+  // Largest share of the probe image a laser dot may cover.
+  const LASER_MAX_SHARE = 0.015;
+  let laserInfo = ''; // what the laser search last saw, shown under Sensitivity
+  const LASER_BG_SEC = 4;      // how quickly steady light is learned and ignored
+  const LASER_MIN_EXCESS = 25; // how much brighter than usual a laser pixel must be
+  let laserBg = null, laserBgAt = 0;
+
+  // Start buttons in a set, in this camera's normalised coordinates (they
+  // can sit outside the set's A–D, and the laser must still find them).
+  function startButtonsInCam(set) {
+    const H = PM.solveHomography(set.refs, view.quad(set));
+    if (!H) return [];
+    return state.geometry.polygons
+      .filter((p) => p.widget === 'start' && p.setId === set.id)
+      .map((p) => p.points.map((q) => PM.applyHomography(H, q)))
+      .filter((pts) => pts.every(Boolean));
+  }
+
+  // Which probe pixels lie inside one of this camera's visible sets' A–D
+  // outlines or on one of their Start buttons (1) or not (0), in the raw
+  // (unrotated) frame. Rebuilt only when any of those, the rotation or the
+  // probe size change.
+  let maskKey = '', maskBits = null;
+  function laserMask(pw, ph) {
+    const quads = view.visibleSets().flatMap((s) => [view.quad(s), ...startButtonsInCam(s)]);
+    const key = JSON.stringify([quads, rotated(), pw, ph]);
+    if (key === maskKey) return maskBits;
+    maskKey = key;
+    maskBits = new Uint8Array(pw * ph);
+    for (let y = 0; y < ph; y++) {
+      for (let x = 0; x < pw; x++) {
+        let u = (x + 0.5) / pw, v = (y + 0.5) / ph;
+        if (rotated()) { u = 1 - u; v = 1 - v; } // quads are in the frame as displayed
+        if (quads.some((q) => PM.pointInPolygon([u, v], q))) maskBits[y * pw + x] = 1;
+      }
+    }
+    return maskBits;
+  }
+
   function detectPixels(mode) {
-    const { luma, pw, ph } = readLuma();
+    const { luma, pw, ph } = readLuma(mode === 'bright' ? LASER_PROBE_W : PROBE_W);
     const sensitivity = sensitivityEl.value / 100; // 0..1
     let sx = 0, sy = 0, n = 0;
     const add = (i) => { sx += i % pw; sy += Math.floor(i / pw); n++; };
 
     if (mode === 'bright') {
-      // Centroid of the pixels close to the brightest value, if bright enough.
-      const floor = 250 - sensitivity * 120;
-      let max = 0;
-      for (let i = 0; i < luma.length; i++) if (luma[i] > max) max = luma[i];
-      if (max >= floor) for (let i = 0; i < luma.length; i++) if (luma[i] >= max - 8) add(i);
+      // The laser: the brightest spot inside the walls this camera is
+      // calibrated for (its ticked sets' A–D), if it is bright enough and
+      // small. A large bright area is projector light, not a laser dot, and
+      // gives nothing rather than a false point that hides the real one.
+      //
+      // Steady light doesn't count either: the projector's own handles,
+      // outlines, grid and panels light the walls too, and the camera would
+      // lock onto one of them. A slowly updated picture of how bright each
+      // pixel usually is (`laserBg`, about LASER_BG_SEC to catch up) is kept,
+      // and only pixels at least LASER_MIN_EXCESS brighter than usual count.
+      //
+      // Only extreme brightness counts: a laser dot burns out to white in the
+      // camera, while its reflections (off the pointer, a hand, the wall
+      // around it) are dimmer, and red light reflected is only about 30% as
+      // bright in luma. The Sensitivity slider sets the threshold from 255
+      // (0) down to 55 (100), with most of its travel near the top, and only
+      // the brightest spot and the bright pixels touching it count, so a
+      // separate reflection can't drag the point off the dot.
+      const laser = luma;
+      const mask = laserMask(pw, ph);
+      const now = performance.now();
+      if (!laserBg || laserBg.length !== laser.length) { laserBg = Float32Array.from(laser); laserBgAt = now; }
+      const k = 1 - Math.exp(-Math.min(1000, now - laserBgAt) / 1000 / LASER_BG_SEC);
+      laserBgAt = now;
+      const fresh = (i) => laser[i] - laserBg[i] >= LASER_MIN_EXCESS;
+      const floor = laserFloor(sensitivity);
+      let max = 0, best = -1, steady = 0, inside = 0;
+      for (let i = 0; i < laser.length; i++) {
+        if (!mask[i]) continue;
+        inside++;
+        if (!fresh(i)) { if (laser[i] > steady) steady = laser[i]; continue; }
+        if (laser[i] > max) { max = laser[i]; best = i; }
+      }
+      if (max >= floor) { // the brightest pixel and the bright pixels joined to it
+        const limit = LASER_MAX_SHARE * pw * ph + 1;
+        const seen = new Uint8Array(pw * ph);
+        const todo = [best];
+        seen[best] = 1;
+        while (todo.length && n <= limit) {
+          const i = todo.pop();
+          add(i);
+          const x = i % pw;
+          for (const j of [x > 0 ? i - 1 : -1, x < pw - 1 ? i + 1 : -1, i - pw, i + pw]) {
+            if (j < 0 || j >= laser.length || seen[j]) continue;
+            seen[j] = 1;
+            if (mask[j] && fresh(j) && laser[j] >= max - 8) todo.push(j);
+          }
+        }
+      }
+      for (let i = 0; i < laser.length; i++) laserBg[i] += (laser[i] - laserBg[i]) * k;
+      const share = n / (pw * ph);
+      laserInfo = !inside ? 'Laser: no wall ticked for this camera, so nothing is searched'
+        : max < floor && steady >= floor ? 'Laser: none (ignoring steady light from the projector; a laser dot will stand out)'
+        : max < floor ? `Laser: none (brightest new light ${max} is under ${Math.round(floor)}; raise Sensitivity if the dot is there)`
+        : share > LASER_MAX_SHARE ? `Laser: ignored a large bright patch (${(share * 100).toFixed(1)}% of the image: projector light, not a dot)`
+        : `Laser: found (brightness ${max})`;
+      if (share > LASER_MAX_SHARE) n = 0;
     } else {
       // Centroid of the pixels that changed since a frame ~100 ms ago.
       const threshold = 90 - sensitivity * 75;
@@ -414,6 +720,7 @@
   // ---- Frame loop -------------------------------------------------------
 
   function tick() {
+    beat();
     const { ctx, w, h } = PM.fitCanvas(canvas);
 
     // Letterbox the video (or a 16:9 placeholder) into the canvas.
@@ -450,6 +757,8 @@
     const found = [];
     if (pointer) found.push({ source: 'pointer', cam: pointer });
     for (const cam of detect()) found.push({ source: modeEl.value, cam });
+    const info = modeEl.value === 'bright' && live() ? laserInfo : '';
+    if (laserInfoEl.textContent !== info) laserInfoEl.textContent = info;
 
     const detections = [];
     for (const f of found) {
@@ -459,7 +768,8 @@
         const world = PM.applyHomography(m.camToWorld, f.cam);
         if (!world) continue;
         const d = { x: world[0], y: world[1], source: f.source, setId: m.set.id, view: view.id };
-        const rank = PM.polygonsAt(d).length ? 2 : PM.pointInPolygon(f.cam, m.quad) ? 1 : m.set === active ? 0 : -1;
+        const onStart = state.geometry.polygons.some((p) => p.widget === 'start' && p.setId === m.set.id && PM.pointInPolygon(world, p.points));
+        const rank = PM.polygonsAt(d).length || onStart ? 2 : PM.pointInPolygon(f.cam, m.quad) ? 1 : m.set === active ? 0 : -1;
         candidates.push({ d, rank });
       }
       const best = Math.max(-1, ...candidates.map((c) => c.rank));
@@ -467,6 +777,7 @@
       detections.push(...f.ds);
     }
     touchToggle(found);
+    squishTouch(found);
     sendTagFrame();
     detections.push(...tagDetections(maps));
     const json = JSON.stringify(detections);
@@ -496,24 +807,45 @@
       PM.drawBeams(ctx, (p) => {
         const c = PM.applyHomography(m.worldToCam, p);
         return c && toPx(c);
-      }, { setId: m.set.id });
+      }, { setId: m.set.id, showHidden: true });
     }
     ctx.restore();
     editor.drawOverlay(ctx);
 
-    for (const f of found) PM.drawDetection(ctx, ...toPx(f.cam), f.progress);
+    drawHands(ctx);
+    for (const f of found) if (f.source !== 'hand' || f.progress) PM.drawDetection(ctx, ...toPx(f.cam), f.progress);
 
     // Active set last so its handles sit on top.
     for (const m of [...maps.filter((m) => m.set !== active), ...maps.filter((m) => m.set === active)]) {
       PM.drawQuad(ctx, m.quad.map(toPx), m.set);
     }
 
+    if (Date.now() - otherAt < 2500) {
+      PM.drawLabel(ctx, `Camera ${view.id} is also open in another tab: the two mirror each other (same webcam, A–D and mode). Pick another camera number at the top.`, w / 2, frame.y + 44, '#ff6b6b');
+    }
     if (maps.some((m) => m.set === active && !m.worldToCam)) {
       PM.drawLabel(ctx, `${active.name}: reference points are degenerate — move a corner.`, w / 2, frame.y + 20, '#ff6b6b');
     }
 
-    requestAnimationFrame(tick);
+    nextFrame();
   }
+
+  // The detection loop runs on requestAnimationFrame, which browsers stop
+  // completely in a tab nobody is looking at: with two cameras open as two
+  // tabs, the one behind would see nothing. So while this tab is hidden, a
+  // small worker (whose timers browsers don't pause) keeps it going at about
+  // 30 frames a second. Visible, it runs on animation frames as before.
+  let framePending = false;
+  function nextFrame() {
+    if (framePending) return; // one already queued (it fires once the tab is shown again)
+    framePending = true;
+    requestAnimationFrame(() => { framePending = false; tick(); });
+  }
+  try {
+    const src = 'setInterval(() => postMessage(0), 33);';
+    const ticker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    ticker.onmessage = () => { if (document.hidden) tick(); };
+  } catch (err) { /* no workers: a hidden camera tab pauses */ }
 
   function updateReadout() {
     readoutEl.textContent = PM.describeDetections();
@@ -531,6 +863,121 @@
 
   canvas.addEventListener('pointerleave', () => { pointer = null; });
 
+  // ---- Squash sound and trap swarm ----------------------------------------
+  // Panels of sliders for settings kept in game.js: the puff a fly makes
+  // when it bursts, and how flies move round a trap. Each input is marked
+  // data-setting="key"; changes save straight away and reach every tab.
+  // `api` is PM.game.sound or PM.game.swarm; `onPick` runs after a preset is
+  // picked or a slider let go (to play the sound).
+  function settingsPanel(sectionId, api, storageKey, onPick = () => {}) {
+    const section = document.getElementById(sectionId);
+    const inputs = [...section.querySelectorAll('[data-setting]')];
+    const presetEl = section.querySelector('select.preset'); // optional
+    if (presetEl) {
+      presetEl.add(new Option('Custom', ''));
+      presetEl.options[0].disabled = true;
+      for (const name of Object.keys(api.presets)) presetEl.add(new Option(name, name));
+    }
+    // The preset the current settings match, or '' (Custom) once tweaked.
+    const matchingPreset = () => Object.keys(api.presets).find((name) => {
+      const p = { ...api.defaults, ...api.presets[name] };
+      return Object.keys(api.defaults).every((k) => typeof p[k] === 'boolean' || (api.keep || []).includes(k) || Math.abs(p[k] - api.settings[k]) < 1e-6);
+    }) || '';
+    const show = () => {
+      const s = api.settings;
+      if (presetEl) presetEl.value = matchingPreset();
+      for (const el of inputs) {
+        const key = el.dataset.setting;
+        if (el.type === 'checkbox') { el.checked = !!s[key]; continue; }
+        el.value = s[key];
+        const out = el.parentElement.querySelector('output');
+        // data-scale shows the value multiplied (e.g. 100 for %), with as
+        // many decimals as the slider's step needs there.
+        const scale = +el.dataset.scale || 1;
+        const decimals = Math.min(3, Math.max(0, -Math.floor(Math.log10(el.step * scale) + 1e-9)));
+        if (out) out.textContent = (s[key] * scale).toFixed(decimals) + (el.dataset.unit || '');
+      }
+    };
+    if (presetEl) presetEl.onchange = () => {
+      if (!presetEl.value) return;
+      api.usePreset(presetEl.value);
+      show();
+      onPick();
+    };
+    let pickedAt = 0;
+    for (const el of inputs) {
+      el.addEventListener('input', () => {
+        api.set({ [el.dataset.setting]: el.type === 'checkbox' ? el.checked : +el.value });
+        show();
+      });
+      el.addEventListener('change', () => { // let go: at most a few times a second
+        if (el.type === 'checkbox' || Date.now() - pickedAt < 250) return;
+        pickedAt = Date.now();
+        onPick();
+      });
+    }
+    section.querySelector('.reset').onclick = () => { api.reset(); show(); };
+    window.addEventListener('storage', (e) => { if (e.key === storageKey) setTimeout(show); }); // another camera tab
+    show();
+  }
+  settingsPanel('sound', PM.game.sound, 'pm:sound', () => PM.game.sound.test());
+  document.getElementById('sound-test').onclick = () => PM.game.sound.test();
+  // While flies are buzzing on this page the changes are heard live; if
+  // not, letting go of a slider plays a short test buzz.
+  settingsPanel('buzz', PM.game.buzz, 'pm:buzz', () => { if (!PM.game.buzz.live) PM.game.buzz.test(); });
+  document.getElementById('buzz-test').onclick = () => PM.game.buzz.test();
+  // − / ＋ change the number of buzzes (a hidden input, so the panel
+  // saves and shows it like any other setting).
+  for (const b of document.querySelectorAll('#buzz [data-step]')) {
+    b.onclick = () => {
+      const el = document.querySelector('#buzz [data-setting="count"]');
+      el.value = Math.max(+el.min, Math.min(+el.max, +el.value + +b.dataset.step));
+      el.dispatchEvent(new Event('input'));
+    };
+  }
+  settingsPanel('swarm', PM.game.swarm, 'pm:swarm');
+  // Round tones: letting go of the volume slider plays the start tone.
+  settingsPanel('tones', PM.game.tones, 'pm:tones', () => PM.game.tones.test('start'));
+  document.getElementById('tone-start-test').onclick = () => PM.game.tones.test('start');
+  document.getElementById('tone-end-test').onclick = () => PM.game.tones.test('end');
+
+  // Say where the game's sound comes from: only the page running the game
+  // plays it, and a browser keeps a page silent until it's been clicked.
+  const showAudioStatus = () => {
+    const st = PM.game.audioStatus();
+    const text = !st ? 'No page is running the game, so nothing plays yet.'
+      : st.here && st.running ? '♪ Sound plays from this page.'
+      : st.here ? 'Sound plays from this page, but the browser is blocking it: click anywhere on this page once.'
+      : st.running ? `♪ Sound plays from the ${st.page} page (it's running the game).`
+      : `Sound plays from the ${st.page} page, which is running the game, but the browser is blocking it there: click that page once.`;
+    for (const el of document.querySelectorAll('.audio-status')) {
+      el.textContent = text;
+      el.classList.toggle('warn', !st || !st.running);
+    }
+  };
+  setInterval(showAudioStatus, 1000);
+  showAudioStatus();
+
+  // The settings dialog: ⚙ opens it, ✕, Esc or a click outside closes it,
+  // and the tabs switch panels. The last tab used is remembered.
+  const dialog = document.getElementById('settings');
+  const tabs = [...dialog.querySelectorAll('[data-tab]')];
+  const showTab = (id) => {
+    if (!tabs.some((t) => t.dataset.tab === id)) id = tabs[0].dataset.tab;
+    for (const t of tabs) {
+      const on = t.dataset.tab === id;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', String(on));
+      document.getElementById(t.dataset.tab).hidden = !on;
+    }
+    try { localStorage.setItem('pm:settings-tab', id); } catch (err) { /* storage unavailable */ }
+  };
+  tabs.forEach((t) => { t.onclick = () => showTab(t.dataset.tab); });
+  showTab(localStorage.getItem('pm:settings-tab'));
+  document.getElementById('settings-open').onclick = () => dialog.showModal();
+  dialog.querySelector('.close').onclick = () => dialog.close();
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); }); // the backdrop
+
   // Don't leave a stale marker on the other pages when this one closes.
   window.addEventListener('pagehide', () => PM.publishDetections([]));
 
@@ -546,5 +993,5 @@
     view.save();
     PM.publishDetections(mine);
   });
-  requestAnimationFrame(tick);
+  nextFrame();
 })();

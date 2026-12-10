@@ -14,7 +14,7 @@
       <a href="projector.html" target="_blank">Projector ↗</a>
       <a href="camera.html" target="_blank">Camera ↗</a>
     </nav>
-    <p>Draw the real space (a floor plan or an elevation). Everything here is sent live to the projector and camera pages, where you can draw too.</p>
+    <!-- <p>Draw the real space (a floor plan or an elevation). Everything here is sent live to the projector and camera pages, where you can draw too.</p> -->
 
     <section>
       <h2>Tool</h2>
@@ -22,7 +22,7 @@
         <button id="tool-draw" class="active">Draw</button>
         <button id="tool-edit">Edit</button>
       </div>
-      <p id="hint" style="margin-top:8px"></p>
+      <!-- <p id="hint" style="margin-top:8px"></p> -->
     </section>
 
     <section>
@@ -45,7 +45,7 @@
 
     <section>
       <h2>Mapping sets</h2>
-      <p>Each set is one surface: four reference points A–D here, on the projector and in the camera. New polygons join the active set. With the Edit tool, drag A–D onto features you can find on the real surface, or drag a set's dashed outline to move the whole set and its polygons.</p>
+      <!-- <p>Each set is one surface: four reference points A–D here, on the projector and in the camera. New polygons join the active set. With the Edit tool, drag A–D onto features you can find on the real surface, or drag a set's dashed outline to move the whole set and its polygons.</p> -->
       <ul id="sets" class="list" style="margin-top:8px"></ul>
       <div class="row" style="margin-top:8px">
         <input type="text" id="set-name" placeholder="Set name">
@@ -54,11 +54,55 @@
         <button id="add-set">Add set</button>
         <button id="reset-refs">Reset A–D</button>
       </div>
+      <div class="row" style="margin-top:8px">
+        <button id="delete-set" class="danger" title="Delete the active mapping set">Delete set</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Game</h2>
+      <!-- <p>Fruit flies for the pointer tags to blow up. A projector page runs the game, so keep one open.</p> -->
+      <div class="row" style="margin-top:8px">
+        <button id="game">Start / stop game</button>
+        <button id="addFly">Add fly</button>
+        <button id="addTrap" title="Add a trap to the trap set">Add trap</button>
+      </div>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="trap"> Trap set: shapes drawn in the active set are traps the flies fly into</label>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="hideTraps"> Hide traps: they still work, but projectors don't show them</label>
+    </section>
+    <section>
+      <h2>Round</h2>
+      <!-- <p>A countdown: every fly that explodes scores a point. Start clears the score and starts the flies; when time's up they stop and the best score is kept.</p> -->
+      <div class="row" style="margin-top:8px">
+        <label class="check" style="flex:1">Length
+          <select id="round-secs" style="width:auto">
+            <option value="30">0:30</option>
+            <option value="45">0:45</option>
+            <option value="60">1:00</option>
+            <option value="90">1:30</option>
+            <option value="120">2:00</option>
+            <option value="180">3:00</option>
+            <option value="300">5:00</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="round-start">▶ Start round</button>
+        <button id="round-stop" title="End the round now (it won't count for the best score)">■ Stop</button>
+      </div>
+      <div class="readout" id="round-status" style="height:auto;margin-top:8px">—</div>
+      <!-- <p style="margin-top:8px">Add a timer or scoreboard to the active set, then drag it (or its corners) with the Edit tool. Delete removes it.</p> -->
+      <div class="row" style="margin-top:8px">
+        <button id="add-timer">＋ Timer</button>
+        <button id="add-score">＋ Scoreboard</button>
+      </div>
+      <button id="add-start" style="margin-top:8px;width:100%" title="A button on the surface: hold the laser on it to start a round">＋ Start button (laser)</button>
+      <button id="reset-best" style="margin-top:8px;width:100%" title="Set the best score back to 0">Reset best score</button>
     </section>
 
     <section>
       <h2>View</h2>
-      <p>Scroll to zoom. Drag empty space (Edit tool), or hold Space or the middle button and drag, to pan.</p>
+      <!-- <p>Scroll to zoom. Drag empty space (Edit tool), or hold Space or the middle button and drag, to pan.</p> -->
       <div class="row" style="margin-top:8px">
         <button id="zoom-out" title="Zoom out (−)">−</button>
         <button id="zoom-fit" title="Fit the sheet (0)">Fit</button>
@@ -75,6 +119,7 @@
   <main><canvas id="canvas"></canvas></main>
 
   <script src="shared.js"></script>
+  <script src="game.js"></script>
   <script src="editor.js"></script>
   <script src="geometry.js"></script>
 </body>
