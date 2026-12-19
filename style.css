@@ -78,7 +78,7 @@ label.sound-slider { display: flex; flex-wrap: wrap; justify-content: space-betw
 label.sound-slider output { font-variant-numeric: tabular-nums; color: #d6dae2; }
 label.sound-slider input { margin-top: 2px; }
 
-/* Settings dialog with tabs (camera page). */
+/* Settings dialog with tabs (geometry page). */
 dialog.modal {
   width: min(860px, 94vw); max-height: 88vh; padding: 0;
   display: none; flex-direction: column;
@@ -105,11 +105,17 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, 0.55); }
   display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 0 28px; margin-top: 4px;
 }
+.modal .cols[hidden] { display: none; }
 .modal .buzz-count { display: flex; gap: 6px; align-items: center; color: #a4abb8; font-size: 12.5px; }
 .modal .buzz-count button { padding: 2px 9px; }
 .modal .buzz-count output { min-width: 1.5em; text-align: center; font-variant-numeric: tabular-nums; color: #d6dae2; }
 .modal .audio-status { margin-top: 14px; }
-.modal .audio-status.warn { color: #ffb86b; }
+.modal .audio-status.warn, #music-status.warn, #sound-blocked { color: #ffb86b; }
+.modal .music-time { display: flex; gap: 10px; align-items: center; margin-top: 10px; color: #a4abb8; font-size: 12.5px; }
+.modal .music-time[hidden] { display: none; }
+.modal .music-time span { width: 2.6em; }
+.modal .music-time input[type="range"] { flex: 1; }
+.modal .music-time input[type="text"] { width: 5.5em; text-align: right; font-variant-numeric: tabular-nums; }
 .modal h3 {
   font-size: 11px; margin: 14px 0 0; text-transform: uppercase;
   letter-spacing: 0.08em; color: #8b93a1;

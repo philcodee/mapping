@@ -96,8 +96,7 @@
     const active = PM.activeSet();
     for (const set of [...PM.sets().filter((s) => s !== active), active]) PM.drawQuad(ctx, refsPx(set), set);
 
-    PM.drawBeams(ctx, toScreen);
-    for (const d of state.detections) if (!d.aim) PM.drawDetection(ctx, ...toScreen([d.x, d.y]), d.progress);
+    for (const d of state.detections) PM.drawDetection(ctx, ...toScreen([d.x, d.y]), d.progress);
   }
 
   // ---- Pan and zoom -----------------------------------------------------
@@ -142,7 +141,8 @@
   document.getElementById('zoom-out').onclick = () => zoomAt(0.8);
   document.getElementById('zoom-fit').onclick = fitView;
 
-  const typing = (e) => e.target.matches && e.target.matches('input[type="text"], select, textarea');
+  // Keys meant for a text box, or for the settings dialog, aren't ours.
+  const typing = (e) => e.target.matches && (e.target.matches('input[type="text"], select, textarea') || !!e.target.closest('dialog[open]'));
 
   window.addEventListener('keydown', (e) => {
     if (typing(e)) return;
@@ -359,13 +359,37 @@
   setInterval(refreshRound, 250);
   refreshRound();
 
+  // ---- Settings file ----------------------------------------------------
+
+  const settingsFileEl = document.getElementById('settings-file');
+  document.getElementById('settings-save').onclick = () => {
+    PM.publish('geometry'); // so a page that has never been edited has something saved
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([PM.exportSettings()], { type: 'application/json' }));
+    a.download = `mapping-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  document.getElementById('settings-load').onclick = () => settingsFileEl.click();
+  settingsFileEl.onchange = async () => {
+    const file = settingsFileEl.files[0];
+    settingsFileEl.value = ''; // so the same file can be picked again
+    if (!file) return;
+    try {
+      const data = PM.parseSettings(await file.text());
+      if (confirm(`Replace all settings here with the ones in ${file.name}? Every open page will reload, so a running webcam has to be started again.`)) PM.importSettings(data);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
   // ---- Boot -------------------------------------------------------------
 
   PM.init((topic) => {
     editor.sync(topic);
     if (topic === 'detections') { detectedEl.textContent = PM.describeDetections(); render(); }
-    if (topic === 'round') { refreshRound(); render(); }
-    PM.animate(render); // pulsing pointer beams and explosions
+    if (topic === 'round') { refreshRound(); render(); PM.music.sync(); } // music at once, even in a hidden tab
+    PM.animate(render); // explosions and buzzing flies
   }, () => {
     PM.publish('geometry');
     PM.publish('active');

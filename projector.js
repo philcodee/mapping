@@ -12,8 +12,7 @@
 // and its own choice of which mapping sets it shows, so several projectors
 // can run side by side in separate tabs.
 //
-// The fruit fly game (Game T, Add fly A) runs in game.js; this page draws
-// the charge rings when it is the page hosting the game.
+// The fruit fly game (Game T, Add fly A) runs in game.js.
 
 (() => {
   const { state } = PM;
@@ -76,10 +75,8 @@
 
     if (H) {
       PM.drawPolygons(ctx, map, { fillAlpha: 0.55, setId: set.id, selectedId: clean ? null : editor.selectedId });
-      if (PM.game.hosting) drawCharges(ctx, map, set);
-      PM.drawBeams(ctx, map, { setId: set.id });
       for (const d of state.detections) {
-        const p = !d.aim && d.setId === set.id && map([d.x, d.y]); // a tag needs no crosshair on itself
+        const p = d.setId === set.id && map([d.x, d.y]);
         if (p) PM.drawDetection(ctx, ...p, d.progress, d.source === 'bright'); // blue for the laser: see SWATTER_COOL
       }
     } else if (set === PM.activeSet()) {
@@ -91,42 +88,15 @@
   // The game itself runs in game.js, on whichever page is visible.
 
   PM.game.onStep(render);
-  const { charges, waiting, targets } = PM.game;
 
   function refreshGameButtons() {
     PM.refreshGameButtons(document.getElementById('game'), document.getElementById('addFly'));
   }
 
-  // Charge rings, and a hint on two-pointer targets with only one pointer.
-  function drawCharges(ctx, map, set) {
-    for (const t of targets(set.id)) {
-      if (t.explodedAt || t.flyTo) continue;
-      const c = map(PM.centroid(t.points));
-      if (!c) continue;
-      const charge = charges.get(t.id) || 0;
-      if (charge > 0) {
-        ctx.save();
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.arc(c[0], c[1], 26, -Math.PI / 2, -Math.PI / 2 + charge * Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-      if (waiting.has(t.id)) {
-        ctx.save();
-        ctx.globalAlpha = 0.55 + 0.45 * Math.sin(performance.now() / 150);
-        PM.drawLabel(ctx, 'Needs 2 players', c[0], c[1] + 40);
-        ctx.restore();
-      }
-    }
-  }
-
   // ---- Controls ---------------------------------------------------------
 
   const actions = {
-    game() { PM.toggleGame(); charges.clear(); editor.changed(); },
+    game() { PM.toggleGame(); editor.changed(); },
     addFly() { PM.addFly(); editor.changed(); },
     addTrap() { if (PM.addTrap()) editor.changed(); }, // no trap set: nothing to do
     hideTraps() {
@@ -161,7 +131,7 @@
     editor.sync(topic);
     if (topic === 'projector' && key === view.id) editor.refresh(); // a mirroring tab changed this view
     render();
-    PM.animate(render); // pulsing pointer beams and explosions
+    PM.animate(render); // explosions and buzzing flies
   }, view.save);
   // Older versions kept the game in the view.
   for (const k of ['game', 'gameSet', 'gameCounts']) delete view.data()[k];

@@ -18,13 +18,6 @@
 // its detections separately, so several cameras can run in separate tabs.
 // Hidden sets are neither drawn nor used for detection.
 //
-// Pointer tags (ArUco DICT_4X4_50, ids in POINTER_TAGS, as printed by
-// prototype/tools/make_pointer_tags.py) are found by aruco.worker.js. Each
-// tag's centre and the middle of its printed top edge are mapped into the
-// true geometry; the line between them is its heading, and PM.castBeam finds
-// the polygon it is aimed at. These run alongside whichever detection mode
-// is picked.
-//
 // Hand mode tracks index fingertips with MediaPipe's hand landmarker, loaded
 // on demand from a CDN. A fingertip that stays inside a polygon for DWELL_MS
 // flips that polygon's `on` state (saved with the geometry, so every page
@@ -51,10 +44,14 @@
       return !!a && a.tab !== me && Date.now() - a.t < 2500;
     } catch (err) { return false; }
   };
+  // The lowest camera number no tab has open, other than `not`.
+  const freeCamera = (not) => {
+    let n = 1;
+    while (String(n) === not || aliveElsewhere(String(n))) n++;
+    return String(n);
+  };
   if (!new URLSearchParams(location.search).get('view') && aliveElsewhere('1')) {
-    let n = 2;
-    while (aliveElsewhere(String(n))) n++;
-    location.replace(`${location.pathname}?view=${n}`);
+    location.replace(`${location.pathname}?view=${freeCamera()}`);
     return;
   }
   const canvas = document.getElementById('canvas');
@@ -66,9 +63,9 @@
   const readoutEl = document.getElementById('readout');
   const setsEl = document.getElementById('sets');
   const deviceEl = document.getElementById('device');
+  const findEl = document.getElementById('find-cameras');
   const gridEl = document.getElementById('grid');
   const rotateEl = document.getElementById('rotate');
-  const tagsEl = document.getElementById('tags');
   const zoomEl = document.getElementById('hand-zoom');
   const laserInfoEl = document.getElementById('laser-info');
   const view = PM.openView('camera');
@@ -144,28 +141,45 @@
     audio: false,
   });
 
+  const NOT_FOUND = ['OverconstrainedError', 'NotFoundError'];
+  const errorText = (err) => [err.name, err.message, err.constraint && `(constraint: ${err.constraint})`].filter(Boolean).join(' — ');
+  const NEEDS_SECURE = 'Webcam access needs a secure page — serve this folder from http://localhost.';
+
   async function start() {
+    if (!navigator.mediaDevices) { statusEl.textContent = NEEDS_SECURE; return; }
+    let opened = null;
     try {
+      await listDevices(); // picks up a remembered webcam whose id has changed
+      const wanted = view.data().device;
       try {
-        stream = await openCamera(view.data().device);
+        opened = await openCamera(wanted);
       } catch (err) {
-        // The remembered webcam is gone (unplugged, or its id changed): use the default.
-        if (!view.data().device || !['OverconstrainedError', 'NotFoundError'].includes(err.name)) throw err;
-        view.data().device = '';
-        view.save();
-        stream = await openCamera('');
+        if (!wanted || !NOT_FOUND.includes(err.name)) throw err;
+        // Its id may only be matchable by name once the browser shows names.
+        await findCameras();
+        if (view.data().device === wanted) {
+          statusEl.textContent = `${view.data().deviceLabel || 'The webcam chosen for this view'} is not connected. Plug it in, or choose another webcam above.`;
+          return;
+        }
+        opened = await openCamera(view.data().device);
       }
-      video.srcObject = stream;
+      video.srcObject = opened;
       await video.play();
-      await listDevices(); // labels are only available once permission is granted
+      stream = opened;
+      const track = stream.getVideoTracks()[0];
+      track.onended = () => { // unplugged, or taken away by the system
+        if (stream !== opened) return;
+        stop();
+        statusEl.textContent = `${track.label || 'The webcam'} was disconnected.`;
+      };
       startBtn.textContent = 'Stop webcam';
       statusEl.textContent = '';
     } catch (err) {
-      stream = null;
-      statusEl.textContent = navigator.mediaDevices
-        ? `Could not start the webcam: ${[err.name, err.message, err.constraint && `(constraint: ${err.constraint})`].filter(Boolean).join(' — ')}`
-        : 'Webcam access needs a secure page — serve this folder from http://localhost.';
+      if (opened) opened.getTracks().forEach((t) => t.stop());
+      video.srcObject = null;
+      statusEl.textContent = `Could not start the webcam: ${errorText(err)}`;
     }
+    await listDevices(); // even after a failure, so another webcam can be picked
   }
 
   function stop() {
@@ -177,20 +191,90 @@
     startBtn.textContent = 'Start webcam';
   }
 
-  // Each camera view remembers which webcam it uses.
+  // Fill the webcam menu; returns the webcams whose names are known. Until
+  // camera access is allowed, browsers hide names, ids and even how many
+  // webcams there are, so those blank entries are left out.
   async function listDevices() {
-    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    if (!navigator.mediaDevices) return [];
+    let cams;
+    try {
+      cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && d.deviceId);
+    } catch (err) { return []; }
+
+    // Each camera view remembers which webcam it uses, by id and by name: ids
+    // differ between web addresses and change when site data is cleared.
+    const data = view.data();
+    const same = cams.find((d) => d.deviceId === data.device);
+    if (same && same.label && same.label !== data.deviceLabel) {
+      data.deviceLabel = same.label;
+      view.save();
+    } else if (data.device && !same && data.deviceLabel) {
+      const named = cams.filter((d) => d.label === data.deviceLabel);
+      if (named.length === 1) { // two of the same model can't be told apart
+        data.device = named[0].deviceId;
+        view.save();
+      }
+    }
+
     deviceEl.innerHTML = '';
     deviceEl.add(new Option('Default webcam', ''));
-    cams.forEach((d, i) => deviceEl.add(new Option(d.label || `Webcam ${i + 1}`, d.deviceId)));
-    deviceEl.value = view.data().device || '';
+    cams.forEach((d, i) => {
+      const name = d.label || `Webcam ${i + 1}`;
+      const twins = d.label ? cams.filter((c) => c.label === d.label) : [];
+      deviceEl.add(new Option(twins.length > 1 ? `${name} #${twins.indexOf(d) + 1}` : name, d.deviceId));
+    });
+    if (data.device && !cams.some((d) => d.deviceId === data.device)) {
+      deviceEl.add(new Option(`${data.deviceLabel || 'Chosen webcam'} (not found)`, data.device));
+    }
+    deviceEl.value = data.device || '';
+    return cams.filter((d) => d.label);
   }
 
+  // List every webcam, asking for camera access first if names are hidden:
+  // any webcam is opened for a moment, which is what makes browsers show them.
+  async function findCameras() {
+    let cams = await listDevices();
+    if (cams.length || !navigator.mediaDevices) return cams;
+    let temp = null;
+    try {
+      temp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    } catch (err) {
+      cams = await listDevices(); // access may be allowed even if that webcam is busy
+      if (!cams.length) throw err;
+      return cams;
+    }
+    cams = await listDevices(); // while it is open: some browsers hide names again after
+    temp.getTracks().forEach((t) => t.stop());
+    return cams;
+  }
+
+  findEl.onclick = async () => {
+    if (!navigator.mediaDevices) { statusEl.textContent = NEEDS_SECURE; return; }
+    findEl.disabled = true;
+    statusEl.textContent = 'Looking for webcams…';
+    try {
+      const n = (await findCameras()).length;
+      statusEl.textContent = `Found ${n} webcam${n === 1 ? '' : 's'}.`;
+    } catch (err) {
+      statusEl.textContent = err.name === 'NotAllowedError'
+        ? 'Camera access is blocked. Allow it for this page in the browser, and for the browser in System Settings → Privacy & Security → Camera.'
+        : `Could not look for webcams: ${errorText(err)}`;
+    }
+    findEl.disabled = false;
+  };
+
   deviceEl.onchange = async () => {
-    view.data().device = deviceEl.value;
+    const option = deviceEl.selectedOptions[0];
+    const data = view.data();
+    if (deviceEl.value !== data.device) data.deviceLabel = deviceEl.value ? option.text.replace(/ #\d+$/, '') : '';
+    data.device = deviceEl.value;
     view.save();
     if (stream) { stop(); await start(); }
   };
+
+  // Plugging a webcam in or out updates the menu by itself.
+  if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', listDevices);
+  listDevices();
 
   gridEl.checked = view.data().grid !== false;
   gridEl.onchange = () => {
@@ -211,18 +295,36 @@
     editor.refresh();
   };
 
-  startBtn.onclick =() => (stream ? stop() : start());
+  startBtn.onclick = () => (stream ? stop() : start());
   document.getElementById('reset').onclick = () => view.resetQuad(PM.activeSet());
-  PM.bindViewControls(view, 'Camera', document.getElementById('view'), document.getElementById('new-view'));
+  PM.bindViewControls(view, 'Camera', document.getElementById('view'), document.getElementById('new-view'),
+    () => freeCamera(view.id)); // ＋ reopens a closed camera's number before making a new one
   // Each camera view remembers its detection mode.
   if (view.data().mode && [...modeEl.options].some((o) => o.value === view.data().mode)) modeEl.value = view.data().mode;
-  // Each pixel mode starts at its own sensitivity: a laser dot needs a low
-  // one, or bright patches of the projection count as the dot.
-  const SENSITIVITY = { bright: 10, motion: 60 }; // bright 10: threshold 253 of 255
-  const defaultSensitivity = () => {
-    if (SENSITIVITY[modeEl.value] != null) sensitivityEl.value = SENSITIVITY[modeEl.value];
-  };
-  defaultSensitivity();
+  // How bright (of 255) a spot must be to count as the laser, remembered by
+  // each camera view. Typed in, and used as soon as the number makes sense.
+  const LASER_FIELDS = [
+    { el: document.getElementById('laser-brightness'), key: 'laserBrightness', normal: 250, max: 255 },
+  ];
+  const laserSetting = ({ key, normal }) => view.data()[key] ?? normal;
+  // Settings from sliders that no longer exist.
+  for (const k of ['laserSize', 'laserHold', 'laserSizeOn', 'laserHoldOn', 'laserRedness', 'exposure']) delete view.data()[k];
+  view.save();
+  function showLaserLimits() {
+    for (const f of LASER_FIELDS) if (document.activeElement !== f.el) f.el.value = laserSetting(f);
+    document.getElementById('laser-limits').hidden = modeEl.value !== 'bright';
+    document.getElementById('sensitivity-row').style.display = modeEl.value === 'motion' ? '' : 'none';
+  }
+  for (const f of LASER_FIELDS) {
+    f.el.oninput = () => {
+      const v = Math.round(Number(f.el.value));
+      if (!f.el.value.trim() || !(v >= 0 && v <= f.max)) return; // half typed
+      view.data()[f.key] = v;
+      view.save();
+    };
+    f.el.onblur = () => { f.el.value = laserSetting(f); };
+  }
+  showLaserLimits();
   modeEl.onchange = () => {
     prevLuma = null;
     laserBg = null;
@@ -230,7 +332,7 @@
     handLandmarks = [];
     view.data().mode = modeEl.value;
     view.save();
-    defaultSensitivity();
+    showLaserLimits();
     if (modeEl.value === 'hand') loadHands();
   };
 
@@ -259,112 +361,6 @@
       luma[i] = (rgba[i * 4] * 3 + rgba[i * 4 + 1] * 6 + rgba[i * 4 + 2]) / 10;
     }
     return { luma, pw, ph };
-  }
-
-  // ---- Pointer tags -------------------------------------------------------
-
-  const POINTER_TAGS = { 40: 'Pointer 1', 41: 'Pointer 2' };
-  const TAG_GRACE_MS = 400; // keep a beam through a briefly missed detection
-  const TAG_SMOOTHING = 0.35;
-  const tagGrab = document.createElement('canvas');
-  const tagGrabCtx = tagGrab.getContext('2d', { willReadFrequently: true });
-  let tagWorker = null;
-  let tagBusy = false;
-  const tags = new Map(); // id -> { c, top, at }: centre and top-edge midpoint, displayed frame
-
-  tagsEl.checked = !!view.data().tags;
-  tagsEl.onchange = () => {
-    view.data().tags = tagsEl.checked;
-    view.save();
-    if (!tagsEl.checked) tags.clear();
-  };
-
-  // Send the current frame to the detector, unless it is still busy.
-  function sendTagFrame() {
-    if (!tagsEl.checked || !live() || tagBusy) return;
-    if (!tagWorker) {
-      tagWorker = new Worker('aruco.worker.js');
-      tagWorker.onmessage = ({ data }) => onTags(data);
-      tagWorker.onerror = (e) => { statusEl.textContent = `Tag detector failed: ${e.message}`; tagBusy = false; };
-    }
-    const w = video.videoWidth, h = video.videoHeight;
-    if (tagGrab.width !== w || tagGrab.height !== h) { tagGrab.width = w; tagGrab.height = h; }
-    tagGrabCtx.drawImage(video, 0, 0, w, h);
-    const img = tagGrabCtx.getImageData(0, 0, w, h);
-    tagBusy = true;
-    tagWorker.postMessage({ w, h, buffer: img.data.buffer }, [img.data.buffer]);
-  }
-
-  function onTags({ markers }) {
-    tagBusy = false;
-    if (!tagsEl.checked) return;
-    const w = tagGrab.width, h = tagGrab.height, now = Date.now();
-    const norm = ([x, y]) => (rotated() ? [1 - x / w, 1 - y / h] : [x / w, y / h]);
-    for (const m of markers) {
-      if (!POINTER_TAGS[m.id]) continue;
-      const k = m.corners.map(norm);
-      const c = [(k[0][0] + k[1][0] + k[2][0] + k[3][0]) / 4, (k[0][1] + k[1][1] + k[2][1] + k[3][1]) / 4];
-      const top = [(k[0][0] + k[1][0]) / 2, (k[0][1] + k[1][1]) / 2]; // corners 0 -> 1 are the printed top edge
-      const old = tags.get(m.id);
-      const ease = (a, b) => [a[0] + (b[0] - a[0]) * TAG_SMOOTHING, a[1] + (b[1] - a[1]) * TAG_SMOOTHING];
-      tags.set(m.id, old && now - old.at < 1000 ? { c: ease(old.c, c), top: ease(old.top, top), at: now } : { c, top, at: now });
-    }
-  }
-
-  // Holding a beam on one polygon for PM.EXPLODE.dwellMs blows it up. The
-  // beam must leave that polygon before it can blow it up again.
-  const aimHold = new Map(); // tag id -> { polyId, since, done }
-
-  function holdAim(id, hit, now) {
-    let hold = aimHold.get(id);
-    // While its target is blown up, the beam passes through; don't let that
-    // count as leaving, or it would blow up again the moment it returns.
-    const target = hold && state.geometry.polygons.find((p) => p.id === hold.polyId);
-    if (hold && hold.done && target && PM.isGone(target)) return 0;
-    // Game targets are blown up by the projector running the game, which
-    // can count every player's pointer at once.
-    const aimed = hit && state.geometry.polygons.find((p) => p.id === hit.polyId);
-    if (!hit || (aimed && aimed.game)) { aimHold.delete(id); return 0; }
-    if (!hold || hold.polyId !== hit.polyId) aimHold.set(id, (hold = { polyId: hit.polyId, since: now, done: false }));
-    if (hold.done) return 0;
-    const charge = Math.min(1, (now - hold.since) / PM.EXPLODE.dwellMs);
-    if (charge < 1) return charge;
-    hold.done = true;
-    const poly = state.geometry.polygons.find((p) => p.id === hit.polyId);
-    if (poly && !PM.isGone(poly)) {
-      poly.explodedAt = now;
-      PM.publish('geometry');
-    }
-    return 0;
-  }
-
-  // One detection per tag seen recently, with the beam it casts.
-  function tagDetections(maps) {
-    const now = Date.now(), out = [];
-    const round = (v, step) => Math.round(v / step) * step; // fewer broadcasts for sub-pixel jitter
-    for (const id of aimHold.keys()) if (!tags.has(id)) aimHold.delete(id);
-    for (const [id, t] of tags) {
-      if (now - t.at > TAG_GRACE_MS) { tags.delete(id); continue; }
-      // The set whose camera outline holds the tag, else the active set.
-      const m = maps.find((s) => s.camToWorld && PM.pointInPolygon(t.c, s.quad))
-        || maps.find((s) => s.camToWorld && s.set === PM.activeSet());
-      if (!m) continue;
-      const c = PM.applyHomography(m.camToWorld, t.c), top = PM.applyHomography(m.camToWorld, t.top);
-      if (!c || !top) continue;
-      const heading = Math.atan2(top[1] - c[1], top[0] - c[0]);
-      const polygons = state.geometry.polygons.filter((p) => p.setId === m.set.id && !p.widget && !PM.isGone(p) && !p.flyTo);
-      const hit = PM.castBeam(c, heading, polygons, Math.hypot(top[0] - c[0], top[1] - c[1]));
-      const charge = holdAim(id, hit, now);
-      out.push({
-        x: round(c[0], 0.5), y: round(c[1], 0.5), source: 'tag', name: POINTER_TAGS[id], setId: m.set.id, view: view.id,
-        aim: {
-          heading: round(heading, 0.005),
-          charge: round(charge, 0.05),
-          hit: hit && { polyId: hit.polyId, name: hit.name, dist: round(hit.dist, 0.5), pt: hit.pt.map((v) => round(v, 0.5)) },
-        },
-      });
-    }
-    return out;
   }
 
   // ---- Hand tracking ------------------------------------------------------
@@ -599,13 +595,6 @@
   // ---- Pixel detectors ----------------------------------------------------
 
   // Returns one point normalised to the raw video frame, or null.
-  // Brightness a laser pixel needs, from the Sensitivity slider (0..1):
-  // 255 at 0, 55 at 1, changing slowly near the top so the strict end can be
-  // set finely.
-  const laserFloor = (s) => 255 - 200 * s * s;
-
-  // Largest share of the probe image a laser dot may cover.
-  const LASER_MAX_SHARE = 0.015;
   let laserInfo = ''; // what the laser search last saw, shown under Sensitivity
   const LASER_BG_SEC = 4;      // how quickly steady light is learned and ignored
   const LASER_MIN_EXCESS = 25; // how much brighter than usual a laser pixel must be
@@ -643,6 +632,72 @@
     return maskBits;
   }
 
+  // Every separate bright patch holding some new light (in `mask`, at least
+  // `floor` bright): { size, peak, patch: its pixels }.
+  function brightPatches(laser, mask, fresh, floor, pw, ph) {
+    const seen = new Uint8Array(pw * ph), out = [];
+    for (let s = 0; s < laser.length; s++) {
+      if (seen[s] || !mask[s] || laser[s] < floor || !fresh(s)) continue;
+      const patch = [s];
+      let peak = 0;
+      seen[s] = 1;
+      for (let q = 0; q < patch.length; q++) {
+        const i = patch[q], x = i % pw;
+        if (mask[i] && fresh(i) && laser[i] > peak) peak = laser[i];
+        for (const j of [x > 0 ? i - 1 : -1, x < pw - 1 ? i + 1 : -1, i - pw, i + pw]) {
+          if (j < 0 || j >= laser.length || seen[j] || laser[j] < floor) continue;
+          seen[j] = 1;
+          patch.push(j);
+        }
+      }
+      out.push({ size: patch.length, peak, patch });
+    }
+    return out;
+  }
+
+  // A moving laser. Its streak is long, but not thick
+  // (a fly is), and starts near where the laser last was. Returns the
+  // nearest such patch and its far end, where the laser has got to.
+  const STREAK_DIM = 0.6;     // a streak may be this much of the Brightness setting
+  const STREAK_GAP_MS = 400;  // follow only if the laser was seen this recently
+  const STREAK_MS = 3000;     // and a proper dot within this long
+  const STREAK_REACH = 0.12;  // how near it must start, as a share of the image width
+  let track = null; // { x, y, step, at, dotAt }: the laser's last place, in search-image pixels
+  const STREAK_THICK = 9;     // pixels of the search image
+  function findStreak(patches, pw) {
+    let best = null;
+    for (const p of patches) {
+      if (p.size < 3) continue;
+      let mx = 0, my = 0, near = Infinity;
+      for (const i of p.patch) {
+        const x = i % pw, y = (i - x) / pw;
+        mx += x; my += y;
+        near = Math.min(near, Math.hypot(x - track.x, y - track.y));
+      }
+      if (near > STREAK_REACH * pw + track.step || (best && near >= best.near)) continue;
+      mx /= p.size; my /= p.size;
+      let xx = 0, yy = 0, xy = 0;
+      for (const i of p.patch) {
+        const x = i % pw - mx, y = (i - (i % pw)) / pw - my;
+        xx += x * x; yy += y * y; xy += x * y;
+      }
+      const a = Math.atan2(2 * xy, xx - yy) / 2, c = Math.cos(a), s = Math.sin(a); // its long direction
+      const along = p.patch.map((i) => (i % pw - mx) * c + ((i - (i % pw)) / pw - my) * s);
+      let lo = Infinity, hi = -Infinity;
+      for (const v of along) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      if (p.size / (hi - lo + 1) > STREAK_THICK) continue;
+      const back = (track.x - mx) * c + (track.y - my) * s; // where it came from
+      const end = back > (lo + hi) / 2 ? lo : hi, tip = Math.max(1, (hi - lo) * 0.1);
+      let x = 0, y = 0, k = 0;
+      p.patch.forEach((i, q) => {
+        if (Math.abs(along[q] - end) > tip) return;
+        x += i % pw; y += (i - (i % pw)) / pw; k++;
+      });
+      best = { patch: p, near, x: x / k, y: y / k };
+    }
+    return best;
+  }
+
   function detectPixels(mode) {
     const { luma, pw, ph } = readLuma(mode === 'bright' ? LASER_PROBE_W : PROBE_W);
     const sensitivity = sensitivityEl.value / 100; // 0..1
@@ -664,10 +719,9 @@
       // Only extreme brightness counts: a laser dot burns out to white in the
       // camera, while its reflections (off the pointer, a hand, the wall
       // around it) are dimmer, and red light reflected is only about 30% as
-      // bright in luma. The Sensitivity slider sets the threshold from 255
-      // (0) down to 55 (100), with most of its travel near the top, and only
-      // the brightest spot and the bright pixels touching it count, so a
-      // separate reflection can't drag the point off the dot.
+      // bright in luma. The Brightness slider sets the threshold, and only one
+      // patch of light counts, so a separate reflection can't drag the point
+      // off the dot.
       const laser = luma;
       const mask = laserMask(pw, ph);
       const now = performance.now();
@@ -675,38 +729,38 @@
       const k = 1 - Math.exp(-Math.min(1000, now - laserBgAt) / 1000 / LASER_BG_SEC);
       laserBgAt = now;
       const fresh = (i) => laser[i] - laserBg[i] >= LASER_MIN_EXCESS;
-      const floor = laserFloor(sensitivity);
-      let max = 0, best = -1, steady = 0, inside = 0;
+      const floor = laserSetting(LASER_FIELDS[0]);
+      let max = 0, steady = 0, inside = 0;
       for (let i = 0; i < laser.length; i++) {
         if (!mask[i]) continue;
         inside++;
         if (!fresh(i)) { if (laser[i] > steady) steady = laser[i]; continue; }
-        if (laser[i] > max) { max = laser[i]; best = i; }
+        if (laser[i] > max) max = laser[i];
       }
-      if (max >= floor) { // the brightest pixel and the bright pixels joined to it
-        const limit = LASER_MAX_SHARE * pw * ph + 1;
-        const seen = new Uint8Array(pw * ph);
-        const todo = [best];
-        seen[best] = 1;
-        while (todo.length && n <= limit) {
-          const i = todo.pop();
-          add(i);
-          const x = i % pw;
-          for (const j of [x > 0 ? i - 1 : -1, x < pw - 1 ? i + 1 : -1, i - pw, i + pw]) {
-            if (j < 0 || j >= laser.length || seen[j]) continue;
-            seen[j] = 1;
-            if (mask[j] && fresh(j) && laser[j] >= max - 8) todo.push(j);
-          }
+      // The brightest patch of new light is the laser (the biggest, if
+      // several are as bright).
+      let dot = null, streak = null;
+      for (const p of max >= floor ? brightPatches(laser, mask, fresh, floor, pw, ph) : []) {
+        if (!dot || p.peak > dot.peak || (p.peak === dot.peak && p.size > dot.size)) dot = p;
+      }
+      if (dot) {
+        for (const i of dot.patch) if (mask[i] && fresh(i) && laser[i] >= dot.peak - 8) add(i);
+        track = { x: sx / n, y: sy / n, step: 0, at: now, dotAt: now };
+      } else if (track && now - track.at < STREAK_GAP_MS && now - track.dotAt < STREAK_MS) {
+        // Nothing bright enough, but the laser was there a moment ago: it may
+        // be moving, which smears it into a streak, dimmer than the dot.
+        streak = findStreak(brightPatches(laser, mask, fresh, Math.max(50, Math.round(floor * STREAK_DIM)), pw, ph), pw);
+        if (streak) {
+          [sx, sy, n] = [streak.x, streak.y, 1];
+          track = { ...track, x: sx, y: sy, step: Math.hypot(sx - track.x, sy - track.y), at: now };
         }
       }
       for (let i = 0; i < laser.length; i++) laserBg[i] += (laser[i] - laserBg[i]) * k;
-      const share = n / (pw * ph);
       laserInfo = !inside ? 'Laser: no wall ticked for this camera, so nothing is searched'
-        : max < floor && steady >= floor ? 'Laser: none (ignoring steady light from the projector; a laser dot will stand out)'
-        : max < floor ? `Laser: none (brightest new light ${max} is under ${Math.round(floor)}; raise Sensitivity if the dot is there)`
-        : share > LASER_MAX_SHARE ? `Laser: ignored a large bright patch (${(share * 100).toFixed(1)}% of the image: projector light, not a dot)`
-        : `Laser: found (brightness ${max})`;
-      if (share > LASER_MAX_SHARE) n = 0;
+        : dot ? `Laser: found (brightness ${dot.peak})`
+        : streak ? `Laser: following it as it moves (brightness ${streak.patch.peak})`
+        : steady >= floor ? 'Laser: none (ignoring steady light from the projector; a laser dot will stand out)'
+        : `Laser: none (brightest new light is ${max}, under ${floor})`;
     } else {
       // Centroid of the pixels that changed since a frame ~100 ms ago.
       const threshold = 90 - sensitivity * 75;
@@ -728,8 +782,10 @@
     const fw = Math.min(w, h * aspect), fh = fw / aspect;
     frame = { x: (w - fw) / 2, y: (h - fh) / 2, w: fw, h: fh };
 
-    ctx.clearRect(0, 0, w, h);
-    if (live()) {
+    // Nobody sees a hidden tab: it only detects, and draws nothing.
+    const hidden = document.hidden;
+    if (!hidden) ctx.clearRect(0, 0, w, h);
+    if (hidden) { /* nothing to draw */ } else if (live()) {
       if (rotated()) {
         ctx.save();
         ctx.translate(frame.x + frame.w / 2, frame.y + frame.h / 2);
@@ -778,8 +834,6 @@
     }
     touchToggle(found);
     squishTouch(found);
-    sendTagFrame();
-    detections.push(...tagDetections(maps));
     const json = JSON.stringify(detections);
     if (json !== lastSent) {
       lastSent = json;
@@ -787,6 +841,8 @@
       PM.publishDetections(mine);
       updateReadout();
     }
+
+    if (hidden) { nextFrame(); return; }
 
     // Overlay
     ctx.save();
@@ -804,10 +860,6 @@
         const c = PM.applyHomography(m.worldToCam, p);
         return c && toPx(c);
       }, { setId: m.set.id, selectedId: editor.selectedId });
-      PM.drawBeams(ctx, (p) => {
-        const c = PM.applyHomography(m.worldToCam, p);
-        return c && toPx(c);
-      }, { setId: m.set.id, showHidden: true });
     }
     ctx.restore();
     editor.drawOverlay(ctx);
@@ -833,8 +885,11 @@
   // The detection loop runs on requestAnimationFrame, which browsers stop
   // completely in a tab nobody is looking at: with two cameras open as two
   // tabs, the one behind would see nothing. So while this tab is hidden, a
-  // small worker (whose timers browsers don't pause) keeps it going at about
+  // small worker (whose timers browsers don't pause) keeps it going at up to
   // 30 frames a second. Visible, it runs on animation frames as before.
+  // The worker waits to be asked for each frame: on a fixed timer, frames that
+  // take longer than the interval pile up without end and block the page (and
+  // any other page sharing its thread).
   let framePending = false;
   function nextFrame() {
     if (framePending) return; // one already queued (it fires once the tab is shown again)
@@ -842,9 +897,12 @@
     requestAnimationFrame(() => { framePending = false; tick(); });
   }
   try {
-    const src = 'setInterval(() => postMessage(0), 33);';
+    const src = 'onmessage = () => setTimeout(() => postMessage(0), 33);';
     const ticker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-    ticker.onmessage = () => { if (document.hidden) tick(); };
+    ticker.onmessage = () => {
+      try { if (document.hidden) tick(); } finally { ticker.postMessage(0); }
+    };
+    ticker.postMessage(0);
   } catch (err) { /* no workers: a hidden camera tab pauses */ }
 
   function updateReadout() {
@@ -863,121 +921,6 @@
 
   canvas.addEventListener('pointerleave', () => { pointer = null; });
 
-  // ---- Squash sound and trap swarm ----------------------------------------
-  // Panels of sliders for settings kept in game.js: the puff a fly makes
-  // when it bursts, and how flies move round a trap. Each input is marked
-  // data-setting="key"; changes save straight away and reach every tab.
-  // `api` is PM.game.sound or PM.game.swarm; `onPick` runs after a preset is
-  // picked or a slider let go (to play the sound).
-  function settingsPanel(sectionId, api, storageKey, onPick = () => {}) {
-    const section = document.getElementById(sectionId);
-    const inputs = [...section.querySelectorAll('[data-setting]')];
-    const presetEl = section.querySelector('select.preset'); // optional
-    if (presetEl) {
-      presetEl.add(new Option('Custom', ''));
-      presetEl.options[0].disabled = true;
-      for (const name of Object.keys(api.presets)) presetEl.add(new Option(name, name));
-    }
-    // The preset the current settings match, or '' (Custom) once tweaked.
-    const matchingPreset = () => Object.keys(api.presets).find((name) => {
-      const p = { ...api.defaults, ...api.presets[name] };
-      return Object.keys(api.defaults).every((k) => typeof p[k] === 'boolean' || (api.keep || []).includes(k) || Math.abs(p[k] - api.settings[k]) < 1e-6);
-    }) || '';
-    const show = () => {
-      const s = api.settings;
-      if (presetEl) presetEl.value = matchingPreset();
-      for (const el of inputs) {
-        const key = el.dataset.setting;
-        if (el.type === 'checkbox') { el.checked = !!s[key]; continue; }
-        el.value = s[key];
-        const out = el.parentElement.querySelector('output');
-        // data-scale shows the value multiplied (e.g. 100 for %), with as
-        // many decimals as the slider's step needs there.
-        const scale = +el.dataset.scale || 1;
-        const decimals = Math.min(3, Math.max(0, -Math.floor(Math.log10(el.step * scale) + 1e-9)));
-        if (out) out.textContent = (s[key] * scale).toFixed(decimals) + (el.dataset.unit || '');
-      }
-    };
-    if (presetEl) presetEl.onchange = () => {
-      if (!presetEl.value) return;
-      api.usePreset(presetEl.value);
-      show();
-      onPick();
-    };
-    let pickedAt = 0;
-    for (const el of inputs) {
-      el.addEventListener('input', () => {
-        api.set({ [el.dataset.setting]: el.type === 'checkbox' ? el.checked : +el.value });
-        show();
-      });
-      el.addEventListener('change', () => { // let go: at most a few times a second
-        if (el.type === 'checkbox' || Date.now() - pickedAt < 250) return;
-        pickedAt = Date.now();
-        onPick();
-      });
-    }
-    section.querySelector('.reset').onclick = () => { api.reset(); show(); };
-    window.addEventListener('storage', (e) => { if (e.key === storageKey) setTimeout(show); }); // another camera tab
-    show();
-  }
-  settingsPanel('sound', PM.game.sound, 'pm:sound', () => PM.game.sound.test());
-  document.getElementById('sound-test').onclick = () => PM.game.sound.test();
-  // While flies are buzzing on this page the changes are heard live; if
-  // not, letting go of a slider plays a short test buzz.
-  settingsPanel('buzz', PM.game.buzz, 'pm:buzz', () => { if (!PM.game.buzz.live) PM.game.buzz.test(); });
-  document.getElementById('buzz-test').onclick = () => PM.game.buzz.test();
-  // − / ＋ change the number of buzzes (a hidden input, so the panel
-  // saves and shows it like any other setting).
-  for (const b of document.querySelectorAll('#buzz [data-step]')) {
-    b.onclick = () => {
-      const el = document.querySelector('#buzz [data-setting="count"]');
-      el.value = Math.max(+el.min, Math.min(+el.max, +el.value + +b.dataset.step));
-      el.dispatchEvent(new Event('input'));
-    };
-  }
-  settingsPanel('swarm', PM.game.swarm, 'pm:swarm');
-  // Round tones: letting go of the volume slider plays the start tone.
-  settingsPanel('tones', PM.game.tones, 'pm:tones', () => PM.game.tones.test('start'));
-  document.getElementById('tone-start-test').onclick = () => PM.game.tones.test('start');
-  document.getElementById('tone-end-test').onclick = () => PM.game.tones.test('end');
-
-  // Say where the game's sound comes from: only the page running the game
-  // plays it, and a browser keeps a page silent until it's been clicked.
-  const showAudioStatus = () => {
-    const st = PM.game.audioStatus();
-    const text = !st ? 'No page is running the game, so nothing plays yet.'
-      : st.here && st.running ? '♪ Sound plays from this page.'
-      : st.here ? 'Sound plays from this page, but the browser is blocking it: click anywhere on this page once.'
-      : st.running ? `♪ Sound plays from the ${st.page} page (it's running the game).`
-      : `Sound plays from the ${st.page} page, which is running the game, but the browser is blocking it there: click that page once.`;
-    for (const el of document.querySelectorAll('.audio-status')) {
-      el.textContent = text;
-      el.classList.toggle('warn', !st || !st.running);
-    }
-  };
-  setInterval(showAudioStatus, 1000);
-  showAudioStatus();
-
-  // The settings dialog: ⚙ opens it, ✕, Esc or a click outside closes it,
-  // and the tabs switch panels. The last tab used is remembered.
-  const dialog = document.getElementById('settings');
-  const tabs = [...dialog.querySelectorAll('[data-tab]')];
-  const showTab = (id) => {
-    if (!tabs.some((t) => t.dataset.tab === id)) id = tabs[0].dataset.tab;
-    for (const t of tabs) {
-      const on = t.dataset.tab === id;
-      t.classList.toggle('active', on);
-      t.setAttribute('aria-selected', String(on));
-      document.getElementById(t.dataset.tab).hidden = !on;
-    }
-    try { localStorage.setItem('pm:settings-tab', id); } catch (err) { /* storage unavailable */ }
-  };
-  tabs.forEach((t) => { t.onclick = () => showTab(t.dataset.tab); });
-  showTab(localStorage.getItem('pm:settings-tab'));
-  document.getElementById('settings-open').onclick = () => dialog.showModal();
-  dialog.querySelector('.close').onclick = () => dialog.close();
-  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); }); // the backdrop
-
   // Don't leave a stale marker on the other pages when this one closes.
   window.addEventListener('pagehide', () => PM.publishDetections([]));
 
@@ -985,7 +928,7 @@
     editor.sync(topic);
     if (topic === 'camera' && key === view.id) { // a mirroring tab changed this view
       rotateEl.checked = rotated();
-      tagsEl.checked = !!view.data().tags;
+      showLaserLimits();
       editor.refresh();
     }
     if (topic === 'geometry' || topic === 'detections') updateReadout();

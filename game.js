@@ -6,41 +6,36 @@
 // over (a browser lock picks one).
 //
 // Each set keeps `set.flies` flies in its A–D area (see the game controls
-// in shared.js). A fly needs a pointer beam held on it for `holdMs` by
-// `need` pointers at once: 1, or 2 for a big fly; with too few its charge
-// drains. A fingertip squishes a fly straight away (camera.js). Shapes in a
-// trap set are traps: every fly flies to one of them and hovers round it,
-// where only a laser pointer (brightest-spot detection) can zap it.
+// in shared.js). A laser pointer (brightest-spot detection) held on a fly
+// zaps it, and a fingertip squishes it straight away (camera.js). Some flies
+// are big (`need` 2). Shapes in a trap set are traps: every fly flies to one
+// of them and hovers round it, where only the laser can zap it.
 
 (() => {
   const { state } = PM;
 
   const GAME = {
-    twoPlayerChance: 0.35,  // share of targets that need two pointers
-    holds: [1000, 2000, 3000], // possible hold times, ms
-    drainMs: 400,           // a full charge drains in this long without enough pointers
+    twoPlayerChance: 0.35,  // share of flies that are big
     respawnMs: 800,         // pause after a target goes before the next appears
     trapSpeed: 300,         // how fast flies fly to a trap, true-geometry units a second
     trapDelayMs: [300, 1100], // a fly sets off for a trap after a random wait in this range
     lingerMs: [500, 6000],  // but first stays on its own surface for a random while in this range
     hoverRadius: [0.9, 1.3], // flies circle a trap at this many times its radius (plus half a fly)
     zapReach: 1.5,          // a laser spot this many fly lengths from a fly zaps it
-    laserHoldMs: 80,        // once it has stayed on the fly this long (a stray flash doesn't count)
+    laserHoldMs: 0,         // once it has stayed on the fly this long (0: the moment it touches)
     laserGapMs: 250,        // a gap in the laser this short (a missed camera frame) doesn't restart the hold
     streamMs: 1500,         // while there is a trap, an extra fly appears on a wall this often
     swarmMax: 40,           // until this many flies are alive in all
     fly: 0.12,              // fly size, as a share of the A–D area's shorter side
-    bigFly: 0.2,            // the big flies that need two players
+    bigFly: 0.2,            // big flies
     buzzVoices: 8,          // most buzzes the Fly buzz count allows (each is a few audio nodes)
   };
-  const charges = new Map(); // target id -> 0..1
-  const waiting = new Set(); // two-pointer targets with only one pointer on them
   const nextSpawnAt = new Map(); // set id -> earliest time for its next fly
   let lastStep = 0, hosting = false, onStep = () => {};
   let nextStreamAt = 0; // when the next extra fly joins a trap's swarm
   const leaveAt = new Map(); // fly id -> Date.now() time it leaves its surface for the trap
 
-  // How flies move while hovering at a trap, adjusted on the camera page
+  // How flies move while hovering at a trap, adjusted on the geometry page
   // (Trap swarm). Saved in localStorage like the sound settings below. Each
   // new orbit gets a copy (`orbit.cfg`), so every page draws the same motion
   // from the published geometry; when the settings change, the hosting page
@@ -118,7 +113,7 @@
   // muted until the page has been clicked or a key pressed, so the context
   // is resumed on the first such gesture.
   //
-  // Its settings are adjusted on the camera page and saved in localStorage;
+  // Its settings are adjusted on the geometry page and saved in localStorage;
   // other tabs (whichever is hosting) pick changes up from the storage event.
   const SOUND_DEFAULTS = {
     on: true,
@@ -132,7 +127,7 @@
     q: 0.7,          // filter resonance: high makes the sweep wet and vowel-like ("squish")
     thump: 0,        // a low dropping thud under the noise, 0..1 of the volume ("splat")
   };
-  // Starting points for the camera page's preset picker.
+  // Starting points for the geometry page's preset picker.
   const SOUND_PRESETS = {
     'Soft puff': {},
     'Squish':    { lengthMs: 260, attackMs: 14, bright: 1400, muffle: 280, q: 7, pitch: 0.9, vary: 0.3 },
@@ -218,7 +213,7 @@
 
   // Which page plays the game's sound, and whether the browser lets it yet
   // (a page stays silent until it has been clicked). The hosting page
-  // writes this once a second so the camera page can say so.
+  // writes this once a second so the geometry page can say so.
   const AUDIO_KEY = 'pm:audio';
   let audioNote = '';
   setInterval(() => {
@@ -243,14 +238,14 @@
 
   // ---- Fly buzz ------------------------------------------------------------
   // Exactly `count` buzzes play (0..GAME.buzzVoices), set by hand on the
-  // camera page, while a round's clock runs. Each goes with a live fly while
+  // geometry page, while a round's clock runs. Each goes with a live fly while
   // there are enough, panned left/right by where that fly is across all the
   // sets' A–D; the rest wander freely. The
   // sound is the housefly model from Designing Sound (Fig. 50.13): one cycle
   // of a shaped wingbeat waveform, looped, through a high-pass and a moving
   // low-pass. Its behaviour is correlated random walks (pitch, loudness,
   // timbre, near/far, sudden bursts), so no two voices move alike. Like the
-  // puff, only the hosting page plays it, and its settings (camera page) are
+  // puff, only the hosting page plays it, and its settings (geometry page) are
   // saved in localStorage for every tab.
   const BUZZ_DEFAULTS = {
     on: true,
@@ -527,7 +522,7 @@
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     const extent = Math.min(x1 - x0, y1 - y0);
     const need = Math.random() < GAME.twoPlayerChance ? 2 : 1;
-    const size = extent * (need === 2 ? GAME.bigFly : GAME.fly); // big flies need two players
+    const size = extent * (need === 2 ? GAME.bigFly : GAME.fly);
     const r = size * 0.6;
     for (let attempt = 0; attempt < 40; attempt++) {
       const c = [x0 + Math.random() * (x1 - x0), y0 + Math.random() * (y1 - y0)];
@@ -545,7 +540,6 @@
       if (!clear) continue;
       state.geometry.polygons.push({
         id: PM.uid(), name: '', setId: set.id, points: pts, game: true, need,
-        holdMs: GAME.holds[Math.floor(Math.random() * GAME.holds.length)],
         color: '#c9a26b', sprite: 'fly', center: c, size, heading: Math.random() * Math.PI * 2,
       });
       return true;
@@ -616,23 +610,12 @@
   }
 
   function gameStep(now) {
-    const dt = Math.min(100, now - lastStep);
     lastStep = now;
     let changed = false;
 
-    // Which pointers are aimed at each target, across every camera.
-    // (A fingertip on a fly squishes it straight away: see camera.js.)
-    const aimedBy = new Map();
-    for (const d of state.detections) {
-      const id = d.aim && d.aim.hit && d.aim.hit.polyId;
-      if (!id) continue;
-      if (!aimedBy.has(id)) aimedBy.set(id, new Set());
-      aimedBy.get(id).add(`${d.view}:${d.name}`);
-    }
-
     // Traps: shapes drawn in a trap set. While there are any, every fly flies
     // to one (whichever has fewest flies) and hovers round it, out of reach
-    // of pointer tags: the laser (brightest-spot detection) zaps it, as it
+    // of fingertips: the laser (brightest-spot detection) zaps it, as it
     // does flies anywhere. Its set then spawns a new fly, which heads for a trap too. If
     // a fly's trap goes, it moves to another; if they all go, flies fly home.
     const trapSets = new Set(PM.sets().filter((s) => s.trap).map((s) => s.id));
@@ -649,7 +632,6 @@
       return tr;
     };
 
-    waiting.clear();
     const clock = Date.now();
     // Puff for each new burst, whichever page caused it (a fingertip squish
     // on a camera page arrives here as published geometry).
@@ -674,7 +656,6 @@
     for (const t of targets()) {
       if (!t.explodedAt && laserHeld(t, clock)) {
         t.explodedAt = clock;
-        charges.delete(t.id);
         leaveAt.delete(t.id);
         laserOn.delete(t.id);
         changed = true;
@@ -692,7 +673,6 @@
         if (leaving) {
           t.flyTo = flightTo(t, pickTrap());
           leaveAt.delete(t.id);
-          charges.delete(t.id);
           changed = true;
           continue;
         }
@@ -711,25 +691,10 @@
       if (t.explodedAt) { // gone for good once the burst has played
         if (Date.now() - t.explodedAt > PM.EXPLODE.burstMs) {
           state.geometry.polygons = state.geometry.polygons.filter((p) => p !== t);
-          charges.delete(t.id);
           nextSpawnAt.set(t.setId, now + GAME.respawnMs);
           changed = true;
         }
-        continue;
       }
-      const n = aimedBy.has(t.id) ? aimedBy.get(t.id).size : 0;
-      let c = charges.get(t.id) || 0;
-      if (n >= t.need) c += dt / t.holdMs;
-      else {
-        c = Math.max(0, c - dt / GAME.drainMs);
-        if (n > 0) waiting.add(t.id);
-      }
-      if (c >= 1) {
-        t.explodedAt = Date.now();
-        c = 0;
-        changed = true;
-      }
-      charges.set(t.id, c);
     }
 
     // Keep each set at its number of flies, adding one at a time. While
@@ -808,7 +773,7 @@
     start: { notes: [523.25, 659.25, 783.99, 1046.5], step: 0.09, last: 0.3 },  // C5 E5 G5 C6
     end:   { notes: [783.99, 659.25, 523.25, 392.0], step: 0.15, last: 0.7 },   // G5 E5 C5 G4
   };
-  // On/off and volume, set in the camera page's Tones tab and saved in
+  // On/off and volume, set in the geometry page's Tones tab and saved in
   // localStorage for every tab, like the other sound settings.
   const TONE_DEFAULTS = { on: true, volume: 0.02 };
   const TONE_KEY = 'pm:tones';
@@ -877,7 +842,7 @@
   compete();
 
   PM.game = {
-    GAME, charges, waiting, targets,
+    GAME, targets,
     // How flies move at a trap: same shape as `sound` below, minus test().
     swarm: {
       settings: swarm,

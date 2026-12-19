@@ -20,7 +20,9 @@ found from the camera.
 
 `shared.js` holds what all three need: the channel, saved state, and the
 homography maths. `editor.js` is the polygon drawing and editing tool used by
-all three pages. `game.js` runs the fruit fly game. `style.css` is the shared styling.
+all three pages. `game.js` runs the fruit fly game. `music.js` plays the music
+(from the geometry page) and `settings.js` is the geometry page's game settings
+dialog. `style.css` is the shared styling.
 
 Polygons can be drawn and edited in **every** view. They are always stored in
 true-geometry coordinates: a corner clicked on the projector or on the camera
@@ -91,33 +93,15 @@ the projector and press <kbd>F</kbd> for fullscreen.
    fills up, and a polygon that is on is drawn solid on every page. Lift the
    finger off and put it back to switch it again. If the camera is mounted
    upside down, tick *Rotate 180°* under *Webcam*.
-   **Pointer tags:** tick *Track pointer tags* to follow ArUco tags 40 and
-   41 (`DICT_4X4_50`, printed by `prototype/tools/make_pointer_tags.py`). Each
-   tag casts a narrow beam from its printed top edge to the first polygon
-   edge in front of it, in the tag's mapping set. From outside a polygon the
-   beam enters it; from inside, it stops at that polygon's own edge, and an
-   edge shared by two polygons counts as the neighbour. Every page draws the
-   beam and highlights its target. The beam pulses 8 times a second within 10
-   true-geometry units of the target, slowing to once a second at 500 or
-   more (`BEAM` in `shared.js`). This replaces the prototype's sonar clicks.
-   Hold a beam on one polygon for a second and it blows up: a white ring
-   fills around the hit point, then the polygon flashes and shatters into
-   pieces that fly apart under a shockwave. It stays away for 3 seconds and
-   fades back in (`EXPLODE` in `shared.js`). This is display only: the
-   polygon's shape is never changed. To blow it up again, aim off it and
-   back.
-
    **Game:** press <kbd>T</kbd> (or *Game*) on a projector, or *Start / stop
    game* on the geometry page, to put eight pixel-art fruit flies inside
    the A–D area of every set that isn't a trap set (trap sets never get
    flies of their own: flies only fly to them). *Add fly* (<kbd>A</kbd> on a projector, or the
    button on the geometry page) puts one more fly on the active set. Each
    set keeps its number of flies (shown next to it in the geometry page's
-   set list): a blown-up fly is replaced in the same set. Small
-   flies need one pointer; big flies need two at once. Each needs holding
-   for 1, 2 or 3 seconds. A white ring around a fly fills while enough
-   pointers are on it, and drains when there are too few. A big fly with
-   only one pointer on it says "Needs 2 players". A blown-up fly bursts into
+   set list): a blown-up fly is replaced in the same set. Run a camera
+   page in *Brightest spot* mode and hold a laser dot on a fly to zap it;
+   some flies are bigger than others. A zapped fly bursts into
    its pixels and is gone for good, and a new one appears somewhere else.
    The sprite is `FLY` in `shared.js`, two frames of text where each
    character is a colour from `FLY_COLORS`. Each sprite pixel is drawn
@@ -135,7 +119,7 @@ the projector and press <kbd>F</kbd> for fullscreen.
    looks 2 or 3 times bigger to the tracker; the status line shows how many
    tiles. Higher zoom finds hands farther away but runs slower: it flattens over a splat and fades. Hovering the
    mouse over a fly on the camera page (Edit tool) does the same, for
-   testing. Pointer beams still blow flies up as before.
+   testing.
    **Traps:** on the geometry page, make a set active and tick *Trap set*.
    Every shape drawn in that set (on any page) is then a trap. *Add trap*
    (geometry page, or <kbd>P</kbd> on a projector) drops a new square trap
@@ -146,10 +130,8 @@ the projector and press <kbd>F</kbd> for fullscreen.
    moves to another. *Hide traps* (geometry page, or <kbd>V</kbd> on a
    projector) stops projectors drawing the traps; they still work, and
    the geometry and camera pages show them as a faint dashed outline. While a fly is still on its surface it is an ordinary
-   fly; once it is at the trap it can't be squished or hit by pointer tags:
-   only a laser pointer zaps it. Run a camera page in *Brightest spot* mode
-   and put the laser dot on a fly to blow it up; its set then spawns a new
-   fly. On top of that, while the trap exists an extra fly appears on a
+   fly; once it is at the trap it can't be squished:
+   only the laser zaps it, and its set then spawns a new fly. On top of that, while the trap exists an extra fly appears on a
    random wall (a set with flies that isn't a trap set) every 1.5 seconds,
    up to 40 alive in all (`streamMs` and `swarmMax`). A fly
    is drawn on its own surface until it enters the trap set's A–D, then on
@@ -159,16 +141,37 @@ the projector and press <kbd>F</kbd> for fullscreen.
    `hoverRadius`, `hoverSpeed` and `zapReach` in `GAME` in `game.js`.
    Settings are in `GAME` in `game.js`. The game runs on whichever page you
    are looking at (geometry, projector or camera): browsers pause background
-   tabs, so a hidden page hands the game over to a visible one. Only the
-   projector page hosting it draws the charge rings.
-   Detection runs in `aruco.worker.js` using js-aruco2 (`vendor/`, MIT).
+   tabs, so a hidden page hands the game over to a visible one.
+   **Game settings:** *⚙ Game settings* on the geometry page has tabs for the
+   squash sound, fly buzz, trap swarm, round tones and music. Changes reach
+   every open page straight away.
+   **Music:** the *Music* tab there turns the music on and off and sets when
+   it plays: the whole song, looping from *Play* until *Stop*; during rounds,
+   from a start time for as long as the timer; or during rounds, between a
+   start and a stop time (repeated if the round is longer, cut off if it is
+   shorter). In the round modes it fades out over the last second. The
+   geometry page plays it, so keep that open, and click on it once if you
+   start rounds from another page. To change the song, edit `SONG` at the top
+   of `music.js`. *Bitcrusher* gives the song an 8-bit sound, closer to the
+   round tones: lower *Bits* for grit, lower *Sample rate* for a duller, more
+   metallic sound. You can adjust it while the music plays
+   (`crusher.worklet.js` does the crushing).
 6. **Several projectors or cameras** — the **＋** button next to the view
    selector opens another projector or camera in a new tab; the selector
    switches a tab to a different view. In each view, tick the mapping sets it
    should show: unticked sets are not drawn, cannot be edited there and (on a
    camera) are ignored for detection. Each camera view also remembers which
-   webcam it uses. Keep each camera in its own window — browsers pause video
+   webcam it uses: press **Find** under *Webcam* to list every connected
+   webcam (the browser asks for camera access the first time) and pick one.
+   The list updates when a webcam is plugged in or out. Keep each camera in its own window — browsers pause video
    processing in background tabs.
+
+### Moving settings to another address
+
+Settings (geometry, calibration, sounds, music, round) are saved by the
+browser separately for each web address, so a deployed site doesn't have the
+ones made on `localhost`. On the geometry page, *Settings file* → *Save to
+file*, then *Load file…* on the other site. Loading replaces everything there.
 
 ## How it works
 

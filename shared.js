@@ -21,10 +21,10 @@
 //   camera,    key=view the same for one camera view; quads normalised to the
 //                       video frame
 //   detections, key=tab [{ x, y, source, setId, view }] in true-geometry
-//                       coordinates, from one camera tab. Pointer tags add
-//                       name and aim: { heading, hit: { polyId, name, dist, pt } | null }
+//                       coordinates, from one camera tab
 //   round               { secs, running, waiting, endsAt, score, best, newBest }: the timed
 //                       round and its score (see "Round" below)
+//   restore             settings loaded from a file: save them, then reload
 //   hello               a page just opened; the others re-broadcast their own state
 
 const PM = (() => {
@@ -48,7 +48,7 @@ const PM = (() => {
   const state = {
     geometry: {
       polygons: [], // { id, name, color, setId, points: [[x,y], ...], on?, toggledAt?, explodedAt?,
-                    //   game?, need?, holdMs?, squished?, flyTo? (targets spawned by a projector's game mode),
+                    //   game?, need?, squished?, flyTo? (targets spawned by a projector's game mode),
                     //   sprite?: 'fly', center?, size?, heading? (drawn as a fruit fly; points = hit area),
                     //   widget?: 'timer' | 'score' | 'start' (a rectangle showing the round's clock
                     //   or score, or a button the laser starts a round with) }
@@ -72,7 +72,9 @@ const PM = (() => {
   const read = (key) => {
     try { return JSON.parse(localStorage.getItem(key)); } catch (err) { return null; }
   };
+  let frozen = false; // settings are being replaced from a file: save nothing more
   const write = (key, value) => {
+    if (frozen) return;
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (err) { /* storage unavailable */ }
   };
 
@@ -142,6 +144,7 @@ const PM = (() => {
   channel.onmessage = (e) => {
     const { topic, key, data } = e.data || {};
     if (topic === 'hello') { onHello(); return; }
+    if (topic === 'restore') { restore(data); return; }
     if (topic === 'detections') {
       setTabDetections(key, data);
     } else if (VIEW_TOPICS.includes(topic)) {
@@ -168,6 +171,61 @@ const PM = (() => {
   function publish(topic) {
     write('pm:' + topic, state[topic]);
     channel.postMessage({ topic, data: state[topic] });
+  }
+
+  // ---- Settings file --------------------------------------------------------
+  // Everything is kept in localStorage, which belongs to one web address:
+  // localhost and a deployed site each have their own. Saving it to a file
+  // and loading that at the other address carries it across.
+
+  const SETTINGS_APP = 'projection-mapping';
+  // Not settings: which pages are open just now.
+  const isSetting = (key) => key.startsWith('pm:') && key !== 'pm:audio' && !key.startsWith('pm:camera-alive:');
+  const settingKeys = () => Object.keys(localStorage).filter(isSetting);
+
+  function exportSettings() {
+    const data = Object.fromEntries(settingKeys().map((key) => [key, read(key) ?? localStorage.getItem(key)]));
+    // Leave out the round under way and its flies.
+    const g = data['pm:geometry'], r = data['pm:round'];
+    if (g) g.polygons = g.polygons.filter((p) => !p.game);
+    if (r) Object.assign(r, { running: false, waiting: false, endsAt: 0 });
+    return JSON.stringify({ app: SETTINGS_APP, saved: new Date().toISOString(), data }, null, 2);
+  }
+
+  // The contents of a settings file, or an error if it isn't one.
+  function parseSettings(text) {
+    let file = null;
+    try { file = JSON.parse(text); } catch (err) { /* reported below */ }
+    const data = file && file.app === SETTINGS_APP && file.data;
+    const g = data && data['pm:geometry'];
+    if (!data || (g && !(Array.isArray(g.polygons) && Array.isArray(g.sets)))) throw new Error('That is not a settings file from this app.');
+    return data;
+  }
+
+  // Replace every setting with `data` (from parseSettings) and reload all
+  // open pages.
+  function importSettings(data) {
+    channel.postMessage({ topic: 'restore', data });
+    restore(data);
+  }
+
+  // Every open page does this: it stops saving and talking to the others,
+  // writes the new settings itself, and reloads. As each page writes them, it
+  // doesn't matter which reloads first (timers run late in background tabs).
+  // The wait lets a busy page get the message before any page starts afresh;
+  // writing again after it covers one that saved old state in the meantime.
+  function restore(data) {
+    frozen = true;
+    channel.onmessage = null;
+    channel.postMessage = () => {};
+    const apply = () => {
+      settingKeys().forEach((key) => localStorage.removeItem(key));
+      for (const [key, value] of Object.entries(data)) {
+        if (isSetting(key)) localStorage.setItem(key, key === 'pm:settings-tab' ? value : JSON.stringify(value));
+      }
+    };
+    apply();
+    setTimeout(() => { apply(); location.reload(); }, 1000);
   }
 
   // ---- Views (one projector or one camera) ---------------------------------
@@ -377,7 +435,7 @@ const PM = (() => {
   }
 
   // "Projector 1 / Projector 2 / ..." switcher plus an "open another" button.
-  function bindViewControls(view, label, select, newButton) {
+  function bindViewControls(view, label, select, newButton, nextId = view.nextId) {
     const fill = () => {
       select.innerHTML = '';
       for (const id of view.ids()) select.add(new Option(`${label} ${id}`, id));
@@ -387,7 +445,9 @@ const PM = (() => {
     document.title = `${label} ${view.id} · Projection Mapping`;
     select.onfocus = fill;
     select.onchange = () => { location.search = '?view=' + encodeURIComponent(select.value); };
-    newButton.onclick = () => window.open(`${location.pathname}?view=${view.nextId()}`, '_blank');
+    // noopener: otherwise the new tab shares this one's thread, and a busy
+    // camera here would freeze it.
+    newButton.onclick = () => window.open(`${location.pathname}?view=${nextId()}`, '_blank', 'noopener');
     return fill;
   }
 
@@ -479,20 +539,18 @@ const PM = (() => {
   }
 
   // Polygons of the detection's own mapping set that contain it.
-  // Polygons blown up by a pointer don't count until they have come back.
+  // Blown-up polygons don't count until they have come back.
   // A fly flying to (or hovering around) a trap can't be touched: only a
   // laser (brightest-spot detection) zaps it, in game.js.
   const polygonsAt = (d) => state.geometry.polygons
     .filter((poly) => poly.setId === d.setId && !poly.widget && !isGone(poly) && !poly.flyTo && pointInPolygon([d.x, d.y], poly.points));
 
   // ---- Explosions -------------------------------------------------------
-  // A pointer held on a polygon blows it up: `explodedAt` (a Date.now() time,
-  // set by the camera page and shared with the geometry) starts a burst on
-  // every page, then the polygon stays away and fades back in. Display only:
-  // its points never change.
+  // A zapped or squished fly blows up: `explodedAt` (a Date.now() time,
+  // shared with the geometry) starts a burst on every page, then the polygon
+  // stays away and fades back in. Display only: its points never change.
 
   const EXPLODE = {
-    dwellMs: 1000, // how long a pointer must stay on a polygon
     burstMs: 1200, // flash, shockwave and flying pieces
     goneMs: 3000,  // then nothing
     fadeMs: 800,   // then it fades back in
@@ -518,7 +576,7 @@ const PM = (() => {
 
   // ---- Fruit fly sprites --------------------------------------------------
   // Game targets are drawn as pixel-art fruit flies instead of polygons. A
-  // fly's polygon is only its (invisible) hit area for pointer beams; the
+  // fly's polygon is only its (invisible) hit area; the
   // sprite is drawn around `center` at `size` (true-geometry units across),
   // facing `heading`. Each sprite pixel is mapped as its own quad, so a fly
   // lies flat on the surface in the projector's perspective.
@@ -589,7 +647,7 @@ const PM = (() => {
   // `c` at about radius `r`, starting at angle `a0` (so `to` is on the
   // orbit) and turning `w` radians a second, with a wobble in both.
   //
-  // An orbit with `cfg` (the swarm settings from the camera page, see game.js)
+  // An orbit with `cfg` (the swarm settings from the geometry page, see game.js)
   // moves erratically instead: its time is cut into seeded random stretches,
   // each with its own speed, sometimes turning back, sometimes darting, while
   // the radius drifts in and out and a fast buzz shakes it. With `cfg.roam`
@@ -801,7 +859,7 @@ const PM = (() => {
       ctx.fillStyle = g.color;
       ctx.fill();
     }
-    if (hit) { // aimed at: a ring around it, flat on the surface
+    if (hit) { // touched: a ring around it, flat on the surface
       const r = poly.size * 0.65;
       const ring = Array.from({ length: 32 }, (_, i) => {
         const a = (i / 32) * Math.PI * 2;
@@ -991,138 +1049,18 @@ const PM = (() => {
     ctx.restore();
   }
 
-  // Ids of polygons containing at least one current detection. A pointer tag
-  // highlights the polygon it is aimed at rather than the one it sits in.
+  // Ids of polygons containing at least one current detection.
   function hitIds() {
     const ids = new Set();
-    for (const d of state.detections) {
-      if (d.aim) { if (d.aim.hit) ids.add(d.aim.hit.polyId); } else polygonsAt(d).forEach((poly) => ids.add(poly.id));
-    }
+    for (const d of state.detections) polygonsAt(d).forEach((poly) => ids.add(poly.id));
     return ids;
   }
 
-  // ---- Pointer tags -----------------------------------------------------
-  // A pointer tag casts a narrow beam from its top edge; the beam stops at the
-  // first polygon edge it meets. Ported from prototype/pointer.js, with this
-  // app's polygons as the targets. Distances are in true-geometry units.
-
-  const BEAM = {
-    beamDeg: 2,      // half-angle of the beam
-    rays: 9,
-    nearDist: 10,    // pulse fastest at this distance or closer
-    farDist: 500,    // pulse slowest at this distance or further
-    fastMs: 125,     // 8 pulses a second
-    slowMs: 1000,    // 1 pulse a second
-  };
-
-  // Distance along the ray (o + t·d, |d| = 1) to the first edge of `poly`, or Infinity.
-  function rayToEdge(o, d, poly) {
-    let best = Infinity;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [ax, ay] = poly[j], [bx, by] = poly[i];
-      const ex = bx - ax, ey = by - ay;
-      const den = d[0] * ey - d[1] * ex;
-      if (Math.abs(den) < 1e-9) continue; // parallel
-      const qx = ax - o[0], qy = ay - o[1];
-      const t = (qx * ey - qy * ex) / den, u = (qx * d[1] - qy * d[0]) / den;
-      if (t > 1e-6 && u >= 0 && u <= 1 && t < best) best = t;
-    }
-    return best;
-  }
-
-  // The nearest polygon edge in the beam from `origin` along `heading`
-  // (radians, true-geometry axes). From outside a polygon the beam enters it;
-  // from inside it hits that polygon's own edge. Where two polygons share an
-  // edge, entering the neighbour wins. `selfR` is the tag's half-size, so the
-  // distance is measured from its front edge.
-  // Returns { polyId, name, inside, dist, pt } or null.
-  function castBeam(origin, heading, polygons, selfR = 0) {
-    const half = (BEAM.beamDeg * Math.PI) / 180;
-    const inside = polygons.map((p) => pointInPolygon(origin, p.points));
-    let best = null;
-    for (let i = 0; i < BEAM.rays; i++) {
-      const a = heading - half + (2 * half * i) / (BEAM.rays - 1);
-      const d = [Math.cos(a), Math.sin(a)];
-      const off = Math.abs(a - heading);
-      polygons.forEach((poly, k) => {
-        const t = rayToEdge(origin, d, poly.points);
-        if (t === Infinity) return;
-        const rank = inside[k] ? 1 : 0;
-        const better = !best || t < best.t - 0.5 ||
-          (Math.abs(t - best.t) <= 0.5 && (rank < best.rank || (rank === best.rank && off < best.off)));
-        if (better) best = { poly, inside: inside[k], t, a, rank, off };
-      });
-    }
-    if (!best) return null;
-    const name = best.poly.name || '(unnamed)';
-    return {
-      polyId: best.poly.id,
-      name: best.inside ? `the edge of ${name}` : name,
-      inside: best.inside,
-      dist: Math.max(0, best.t - selfR),
-      pt: [origin[0] + Math.cos(best.a) * best.t, origin[1] + Math.sin(best.a) * best.t],
-    };
-  }
-
-  // Pulse period for a target `dist` away: faster the closer it is.
-  function beamPeriodMs(dist) {
-    const f = Math.min(1, Math.max(0, (dist - BEAM.nearDist) / (BEAM.farDist - BEAM.nearDist)));
-    return BEAM.fastMs + (BEAM.slowMs - BEAM.fastMs) * f;
-  }
-
-  // Draw every pointer tag's beam through `map` (true geometry -> canvas
-  // pixels). A beam that hits something pulses, faster the closer the target;
-  // one that hits nothing is drawn dashed and steady.
-  function drawBeams(ctx, map, { setId = null } = {}) {
-    const now = performance.now();
-    for (const d of state.detections) {
-      if (!d.aim || (setId && d.setId !== setId)) continue;
-      const { heading, hit } = d.aim;
-      const from = map([d.x, d.y]);
-      const to = map(hit ? hit.pt : [d.x + Math.cos(heading) * 300, d.y + Math.sin(heading) * 300]);
-      if (!from || !to) continue;
-      const phase = hit ? (now % beamPeriodMs(hit.dist)) / beamPeriodMs(hit.dist) : 0;
-      const pulse = hit ? Math.exp(-phase * 5) : 0; // sharp flash, then fade
-      ctx.save();
-      ctx.strokeStyle = ctx.fillStyle = '#ffd23f';
-      ctx.lineCap = 'round';
-      ctx.globalAlpha = hit ? 0.4 + 0.6 * pulse : 0.5;
-      ctx.lineWidth = hit ? 3 + 3 * pulse : 2;
-      ctx.setLineDash(hit ? [] : [8, 8]);
-      ctx.beginPath();
-      ctx.moveTo(...from);
-      ctx.lineTo(...to);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      if (hit) {
-        ctx.beginPath();
-        ctx.arc(...to, 6, 0, Math.PI * 2);
-        ctx.fill();
-        if (d.aim.charge > 0) { // filling up towards blowing the target up
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = '#fff';
-          ctx.lineWidth = 4;
-          ctx.beginPath();
-          ctx.arc(...to, 18, -Math.PI / 2, -Math.PI / 2 + d.aim.charge * Math.PI * 2);
-          ctx.stroke();
-          ctx.strokeStyle = '#ffd23f';
-        }
-        ctx.globalAlpha = 1 - phase; // a ring spreading out from the hit point
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(...to, 6 + 22 * phase, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-  }
-
   // Pages that only redraw when something changes need redrawing every frame
-  // while a beam is pulsing, a polygon is exploding or a fly is buzzing.
+  // while a polygon is exploding or a fly is buzzing.
   // Call after each update.
   let animating = false;
-  const moving = () => state.detections.some((d) => d.aim)
-    || state.geometry.polygons.some((p) => isGone(p) || p.sprite)
+  const moving = () => state.geometry.polygons.some((p) => isGone(p) || p.sprite)
     || (state.round.running && !state.round.waiting && state.geometry.polygons.some((p) => p.widget)) // the clock ticks
     || (state.detections.some((d) => d.source === 'bright') && state.geometry.polygons.some((p) => p.widget === 'start'));
   function animate(render) {
@@ -1141,11 +1079,6 @@ const PM = (() => {
     if (!state.detections.length) return '—';
     return state.detections.map((d) => {
       const set = sets().find((s) => s.id === d.setId);
-      if (d.aim) {
-        const { hit } = d.aim;
-        return `cam ${d.view} ${d.name} · ${set ? set.name : '?'}: `
-          + (hit ? `aimed at ${hit.name}, ${Math.round(hit.dist)} away` : 'aimed at nothing');
-      }
       const inside = polygonsAt(d).map((p) => p.name || '(unnamed)');
       return `cam ${d.view} ${d.source} · ${set ? set.name : '?'}: (${Math.round(d.x)}, ${Math.round(d.y)})`
         + (inside.length ? `\n  in ${inside.join(', ')}` : '');
@@ -1206,29 +1139,34 @@ const PM = (() => {
     return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
   };
 
+  // Text the projector shows on the walls is deep blue, not white: to the
+  // cameras white (and red) burns out like a laser dot, while blue stays dark
+  // and counts for little in the brightness they look for.
+  const WIDGET_TEXT = '#2b3bff', WIDGET_DARK = '#141c80';
+
   // The lines a widget shows: { text, scale (in font pixels), color }.
   function widgetLines(poly) {
-    const r = state.round, dim = poly.color;
+    const r = state.round, dim = WIDGET_TEXT; // all one blue, whatever the panel's own colour
     if (poly.widget === 'timer') {
       const left = roundMsLeft();
       const ended = !r.running && r.endsAt; // finished, not yet restarted
       return [
         { text: ended ? 'TIME UP' : r.waiting ? 'READY' : 'TIME', scale: 1, color: dim },
         // The last ten seconds flash.
-        { text: clock(ended ? 0 : left), scale: 2, color: r.running && left < 10000 && Math.floor(left / 500) % 2 ? dim : '#fff' },
+        { text: clock(ended ? 0 : left), scale: 2, color: r.running && left < 10000 && Math.floor(left / 500) % 2 ? WIDGET_DARK : WIDGET_TEXT },
       ];
     }
     if (poly.widget === 'start') {
-      if (r.running) return [{ text: 'GO!', scale: 2, color: dim }];
+      if (r.running) return [{ text: 'GO!', scale: 2, color: WIDGET_TEXT }];
       const n = Math.round(startCharge(poly) * 8); // fills while the laser is on it
       return [
-        { text: 'START', scale: 2, color: '#fff' },
-        { text: '#'.repeat(n) + '-'.repeat(8 - n), scale: 1, color: dim },
+        { text: 'START', scale: 2, color: WIDGET_TEXT },
+        { text: '#'.repeat(n) + '-'.repeat(8 - n), scale: 1, color: WIDGET_TEXT },
       ];
     }
     return [
       { text: r.newBest && !r.running ? 'NEW BEST!' : 'SCORE', scale: 1, color: dim },
-      { text: String(r.score), scale: 2, color: '#fff' },
+      { text: String(r.score), scale: 2, color: WIDGET_TEXT },
       { text: `BEST ${r.best}`, scale: 1, color: dim },
     ];
   }
@@ -1246,7 +1184,7 @@ const PM = (() => {
     ctx.fill();
     ctx.globalAlpha = selected ? 1 : 0.5;
     ctx.lineWidth = selected ? 3 : 1.5;
-    ctx.strokeStyle = poly.color;
+    ctx.strokeStyle = WIDGET_TEXT;
     ctx.stroke();
     ctx.globalAlpha = 1;
 
@@ -1326,7 +1264,7 @@ const PM = (() => {
         continue;
       }
 
-      // Blown up by a pointer: burst, then away, then fading back in.
+      // Blown up: burst, then away, then fading back in.
       const age = explodeAge(poly);
       if (age >= 0 && age < EXPLODE.burstMs) {
         (poly.squished ? drawSquish : drawBurst)(ctx, map, poly, age / EXPLODE.burstMs);
@@ -1537,13 +1475,13 @@ const PM = (() => {
 
   return {
     WORLD, REF_LABELS, PALETTE, state,
-    init, publish, uid, defaultRefs,
+    init, publish, uid, defaultRefs, exportSettings, parseSettings, importSettings,
     sets, activeSet, setActive, addSet, gameOn, toggleGame, addFly, addTrap, refreshGameButtons,
     roundMsLeft, startRound, stopRound, finishRound, startClock, addWidget, startCharge, startUsed,
     openView, renderSetToggles, bindViewControls, publishDetections,
     polygonsAt, describeDetections, pickHandle, drawQuad, drawGrid, fillSetSelect,
     solveHomography, invertHomography, applyHomography,
-    pointInPolygon, centroid, hitIds, pick, castBeam, EXPLODE, isGone, flyCenter, isHovering, orbitAt, orbitRadius, orbitTime, roamCenter,
-    fitCanvas, drawPolygons, drawLabel, drawHandle, drawDetection, drawBeams, animate,
+    pointInPolygon, centroid, hitIds, pick, EXPLODE, isGone, flyCenter, isHovering, orbitAt, orbitRadius, orbitTime, roamCenter,
+    fitCanvas, drawPolygons, drawLabel, drawHandle, drawDetection, animate,
   };
 })();

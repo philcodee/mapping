@@ -372,3 +372,139 @@ it is allowed), `pm:settings-tab` (last modal tab).
 - The user reported **two** white explosion rings; only one is drawn per burst in the code. If two
   still show, the same burst may be drawn from two mapping sets.
 - The projector's keyboard-shortcut strip was left as is (it hides in the clean view).
+
+---
+
+# Session log — 10 Dec 2026 (cleanup)
+
+Clean-up on top of commit `7a17c2f`. The fly game now uses only a laser pointer (and fingertips), so
+everything left over from the zones prototype and the ArUco pointer tags was removed. Nothing has
+been committed yet.
+
+## At a glance
+
+| Area | What changed |
+| --- | --- |
+| Repo | **Zones prototype removed**: the whole `prototype/` folder (zones app, sheet calibration, sonar audio, pointer-tag print tools, its own copy of the vendor libraries) |
+| Repo | **ArUco removed**: `aruco/` marker images, `aruco.worker.js` and `vendor/` (js-aruco2 / cv.js), used only by the tag detector |
+| Camera | **Track pointer tags** checkbox and its (commented-out) help text removed; tag detection, smoothing, beam casting and the hold-to-explode in `camera.js` removed |
+| All pages | **Pointer beams removed**: `BEAM`, `castBeam`, `beamPeriodMs`, `drawBeams` in `shared.js`; `hitIds`, the redraw loop (`moving`) and the detections readout no longer handle `d.aim` |
+| Game | **Beam charge mechanic removed**: per-fly `holdMs`, `GAME.holds`, `GAME.drainMs`, `charges`, `waiting` and the `aimedBy` count. Only tag beams could fill a charge, so it did nothing with a laser. Laser zap, fingertip squish, traps, swarm, rounds and scoring are unchanged |
+| Projector | Charge rings and the "Needs 2 players" label removed (`drawCharges`) |
+| Game | **Big flies kept** as visual variety: bigger, slower wing beat, zapped like any fly. `need` 2 now just means "big"; `twoPlayerChance` sets how many (0 for none) |
+| Repo | `.gitignore` added (`.DS_Store`); the committed root `.DS_Store` removed |
+
+## Files
+
+| File | Changes |
+| --- | --- |
+| `camera.js` | Pointer-tag section, header comment, `tagsEl`, `sendTagFrame` / `tagDetections` calls and beam drawing removed |
+| `camera.html` | Track pointer tags checkbox and its help comment removed |
+| `shared.js` | Beam code and exports removed; `EXPLODE.dwellMs` (tag hold time) removed; comments no longer mention pointers or tags |
+| `game.js` | Charge mechanic removed; header and `GAME` comments describe laser and fingertip play; `charges` / `waiting` no longer exported on `PM.game` |
+| `projector.js` | `drawCharges`, beam drawing and the tag crosshair exception removed |
+| `geometry.js` | Beam drawing and the tag crosshair exception removed |
+| `index.html` | Game help comment says laser instead of pointer tags |
+| `netlify.toml` | Cache headers for `/vendor/*` and `/aruco/*` removed |
+| `README.md` | Pointer-tag section, charge-ring text and the js-aruco2 credit removed; game text describes the laser zap |
+| `.gitignore` | New: `.DS_Store` |
+
+Deleted: `prototype/` (all), `aruco/` (all), `vendor/` (all), `aruco.worker.js`, `.DS_Store`.
+
+## Testing status
+
+- `node --check` passes for every script.
+- No references left to the removed code (`drawBeams`, `castBeam`, `d.aim`, `charges`, `holdMs`,
+  `aruco`, `vendor/`, `prototype`).
+- **Headless Chrome**: `index.html`, `projector.html` and `camera.html` load with no console errors.
+- **Not tested with a real laser, camera or projector.** A play-through is worth doing before
+  committing.
+
+---
+
+# Session log — 15 Dec 2026 (music, settings file)
+
+| Area | What changed |
+| --- | --- |
+| Camera | **Music tab** in the settings dialog: on/off, volume, when it plays (whole song while the webcam runs, or during rounds for the timer's length or between two times), start/stop times, preview |
+| `music.js` | New: plays `music/02 Speed Display.mp3` from the camera page; a lock keeps it to one tab |
+| Geometry | **Settings file**: save every setting to a file and load it elsewhere. Settings are in `localStorage`, which is separate for each web address, so a deployed site starts without the ones made on localhost |
+
+Tested in headless Chrome with a fake webcam; **not listened to**, and not tested with a real camera
+or projector.
+
+
+---
+
+# Session log — 16 Dec 2026 (game settings moved to the geometry page)
+
+| Area | What changed |
+| --- | --- |
+| Geometry | **⚙ Game settings** (Game section) opens the dialog that was on the camera page: squash sound, fly buzz, trap swarm, tones, music. Keys pressed in the dialog no longer reach the sheet |
+| `settings.js` | New: the dialog's code, moved out of `camera.js` |
+| Geometry | **Plays the music** instead of the camera page, which no longer has anything to do with it. Shows a note while the browser keeps it silent |
+| Camera | Dialog and ⚙ button removed; `music.js` no longer loaded |
+| `music.js` | Whole-song mode (`song`, was `camera`) runs from a **Play / Stop** button instead of with the webcam; the old saved value is read as the new one |
+| Music | **Bitcrusher** option (bits, sample rate, mix; off by default), applied live by the new `crusher.worklet.js` |
+
+Saved settings and settings files work as before. Tested in headless Chrome with a fake webcam;
+**not listened to**, and not tested with a real camera or projector.
+
+---
+
+# Session log — 16 Dec 2026 (second camera, laser detection)
+
+Started from "the second webcam is frozen". Nothing has been committed yet.
+
+## At a glance
+
+| Area | What changed |
+| --- | --- |
+| Camera | **Second camera freeze fixed.** A camera tab in the background queued a frame every 33 ms whether or not the last one was done, so frames piled up without end. ＋ also opened the new camera on the same thread, so its buttons and refresh waited behind that queue. The background worker now waits to be asked for each frame, and ＋ opens the tab with `noopener` |
+| Camera | A hidden camera tab only detects; it draws nothing |
+| Camera | **＋ reuses the lowest camera number that isn't open**, instead of always adding one (it had got to Camera 6). Old numbers in the menu are saved settings, not open cameras |
+| Camera | **Brightness** is a box to type in (0–255, default 250, saved per camera) and replaces the Sensitivity slider for Brightest spot. Sensitivity now shows only for Motion. The line below it shows what the camera reads |
+| Camera | **At 255 only pure white counts**: a spot is made only of pixels at or above Brightness, so a fly at 253–254 next to the laser no longer pulls the swatter off it. If several spots are equally bright, the biggest wins |
+| Camera | **The swatter follows a moving laser's smear**: if the dot is lost, a thin streak near its last place, down to 60% of Brightness, is followed by its front end |
+| Game | **The laser kills a fly the moment it touches it** (`laserHoldMs` 80 → 0), so quick passes count |
+| Panels | **Timer, scoreboard and Start button are all one deep blue** (text, charging bar, outlines), so the cameras don't take them for the laser. The colour picker no longer affects them. Flies are unchanged |
+
+## Tried and removed
+
+| Feature | Why it went |
+| --- | --- |
+| **Largest dot** and **Hold** sliders | The laser's size on camera changes as it moves, so no one setting worked |
+| **Redness** (look for the laser's red glow) | Didn't separate the flies on the real webcams |
+| **Darken until flies vanish** button and **Exposure** box | The browser can't control this webcam's exposure. It is set on the webcam by hand instead |
+
+Their saved values are deleted when a camera page loads.
+
+## Files
+
+| File | Changes |
+| --- | --- |
+| `camera.js` | Background worker, camera numbering, laser detection (`brightPatches`, `findStreak`), typed Brightness |
+| `camera.html` | Brightness box; Sensitivity in its own row |
+| `shared.js` | `noopener` and optional `nextId` in `bindViewControls`; blue panels (`WIDGET_TEXT`, `WIDGET_DARK`) |
+| `game.js` | `laserHoldMs` is 0 |
+
+## Testing status
+
+- Tested in headless Chromium with simulated video. Before the freeze fix the second camera took over 5 s to
+  answer, and longer each time; after it, 1–2 ms.
+- With Brightness 255 and flies at 253–254: flies never detected, laser always detected.
+- The real webcams and laser were only tried by hand by the user along the way; the final version
+  (255 fix) has **not been confirmed on them**.
+
+## Open points
+
+- **Thin margin at 255**: a fly that flickers up to 255 counts as the laser. A darker webcam or projector
+  gives more room.
+- The smear-following accepts light dimmer than Brightness for a moment, so it could jump to a thin part of
+  a fly during a fast move.
+- **Drawing load, not changed**: each camera window redraws everything 60 times a second. With no game
+  running, opening a second camera window took Chrome's GPU process from 41% to about 90% of a core, about
+  half of it the grid. With 44 flies every page dropped to about 9 frames a second. Turning the grid off
+  helps.
+- Hand mode is no longer needed (laser only) but is still in the code.
+- A background camera tab checks for the laser only about 12 times a second: keep both camera windows visible.

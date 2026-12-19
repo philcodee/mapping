@@ -13,8 +13,11 @@
       <a class="here" href="index.html">Geometry</a>
       <a href="projector.html" target="_blank">Projector ↗</a>
       <a href="camera.html" target="_blank">Camera ↗</a>
+      <a href="scores.html" target="_blank">Scores ↗</a>
     </nav>
     <!-- <p>Draw the real space (a floor plan or an elevation). Everything here is sent live to the projector and camera pages, where you can draw too.</p> -->
+
+    <p id="sound-blocked" hidden>♪ Click anywhere on this page once, so the browser lets it play the music.</p>
 
     <section>
       <h2>Tool</h2>
@@ -61,7 +64,7 @@
 
     <section>
       <h2>Game</h2>
-      <!-- <p>Fruit flies for the pointer tags to blow up. A projector page runs the game, so keep one open.</p> -->
+      <!-- <p>Fruit flies for the laser pointer to zap. A projector page runs the game, so keep one open.</p> -->
       <div class="row" style="margin-top:8px">
         <button id="game">Start / stop game</button>
         <button id="addFly">Add fly</button>
@@ -69,6 +72,7 @@
       </div>
       <label class="check" style="margin-top:8px"><input type="checkbox" id="trap"> Trap set: shapes drawn in the active set are traps the flies fly into</label>
       <label class="check" style="margin-top:8px"><input type="checkbox" id="hideTraps"> Hide traps: they still work, but projectors don't show them</label>
+      <button id="settings-open" style="margin-top:8px;width:100%" title="Squash sound, fly buzz, trap swarm, tones, music">⚙ Game settings</button>
     </section>
     <section>
       <h2>Round</h2>
@@ -111,6 +115,16 @@
     </section>
 
     <section>
+      <h2>Settings file</h2>
+      <p>Settings stay in this browser, at this web address. To use them on another site or computer, save them here and load the file there.</p>
+      <div class="row" style="margin-top:8px">
+        <button id="settings-save" title="Download the geometry, calibration, sounds, music and round settings">Save to file</button>
+        <button id="settings-load" title="Replace every setting with the ones in a file">Load file…</button>
+      </div>
+      <input type="file" id="settings-file" accept=".json,application/json" hidden>
+    </section>
+
+    <section>
       <h2>Detected from camera</h2>
       <div class="readout" id="detected">—</div>
     </section>
@@ -118,9 +132,201 @@
 
   <main><canvas id="canvas"></canvas></main>
 
+  <!-- Game settings: opened with the ⚙ button. Each tab is a panel of
+       settings kept in game.js or music.js (see settings.js). -->
+  <dialog id="settings" class="modal">
+    <header>
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="sound" class="active">Squash sound</button>
+        <button role="tab" data-tab="buzz">Fly buzz</button>
+        <button role="tab" data-tab="swarm">Trap swarm</button>
+        <button role="tab" data-tab="tones">Tones</button>
+        <button role="tab" data-tab="music">Music</button>
+      </div>
+      <button class="close" title="Close (Esc)">✕</button>
+    </header>
+
+    <section id="sound" class="panel" role="tabpanel">
+      <div class="row">
+        <label class="check" style="flex:1"><input type="checkbox" data-setting="on"> Play a sound when a fly bursts</label>
+        <select id="sound-preset" class="preset" title="Pick a starting sound, then fine-tune it below" style="width:auto"></select>
+        <button id="sound-test">▶ Test</button>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+          <label class="sound-slider">Volume <output></output>
+            <input type="range" data-setting="volume" min="0" max="1" step="0.01"></label>
+          <label class="sound-slider">Length <output></output>
+            <input type="range" data-setting="lengthMs" min="50" max="1500" step="10" data-unit=" ms"></label>
+          <label class="sound-slider">Softness <output></output>
+            <input type="range" data-setting="attackMs" min="1" max="120" step="1" data-unit=" ms" title="How gently the puff starts: short is a sharp pop, long is a soft whoosh"></label>
+          <label class="sound-slider">Hiss <output></output>
+            <input type="range" data-setting="bright" min="300" max="8000" step="50" data-unit=" Hz" title="Brightness at the start of the puff"></label>
+          <label class="sound-slider">Muffle <output></output>
+            <input type="range" data-setting="muffle" min="40" max="3000" step="10" data-unit=" Hz" title="Brightness at the end of the puff: lower is duller"></label>
+          <label class="sound-slider">Pitch <output></output>
+            <input type="range" data-setting="pitch" min="0.3" max="2" step="0.05" data-unit="×"></label>
+          <label class="sound-slider">Variety <output></output>
+            <input type="range" data-setting="vary" min="0" max="1" step="0.05" title="How much each puff differs from the last"></label>
+          <label class="sound-slider">Wetness <output></output>
+            <input type="range" data-setting="q" min="0.5" max="20" step="0.5" title="Filter resonance: higher sounds wetter and squishier"></label>
+          <label class="sound-slider">Thump <output></output>
+            <input type="range" data-setting="thump" min="0" max="1" step="0.05" title="A low thud under the sound, for a splat"></label>
+      </div>
+      <p class="audio-status"></p>
+    </section>
+
+    <section id="buzz" class="panel" role="tabpanel" hidden>
+      <div class="row">
+        <label class="check"><input type="checkbox" data-setting="on"> Flies buzz</label>
+        <span class="buzz-count" style="flex:1" title="How many buzzes play while a round's timer runs. They follow live flies while there are enough; the rest wander on their own.">Buzzing flies
+          <button type="button" data-step="-1" title="One fewer">−</button>
+          <output>0</output>
+          <button type="button" data-step="1" title="One more">＋</button>
+          <input type="hidden" data-setting="count" min="0" max="8" step="1">
+        </span>
+        <select class="preset" title="Pick a starting buzz, then fine-tune it below" style="width:auto"></select>
+        <button id="buzz-test">▶ Test</button>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+        <div>
+          <h3>Physiology</h3>
+          <label class="sound-slider">Wing frequency <output></output>
+            <input type="range" data-setting="wingFrequency" min="80" max="800" step="1" data-unit=" Hz" title="Wingbeats a second: low is a big sluggish fly, high a thin whine"></label>
+          <label class="sound-slider">Wing resonance <output></output>
+            <input type="range" data-setting="wingResonance" min="0.3" max="1.5" step="0.01" title="How the downstroke rings"></label>
+          <label class="sound-slider">Wing asymmetry <output></output>
+            <input type="range" data-setting="asymmetry" min="0.05" max="0.5" step="0.01" title="Shape of the wingbeat: how lopsided the up and down strokes are"></label>
+          <label class="sound-slider">Upstroke <output></output>
+            <input type="range" data-setting="upstrokeGain" min="0" max="4" step="0.05" title="Strength of the sharp upstroke click"></label>
+          <label class="sound-slider">Overshoot <output></output>
+            <input type="range" data-setting="overshootAmount" min="0" max="1.5" step="0.01" title="How far the downstroke overshoots"></label>
+          <label class="sound-slider">High-pass <output></output>
+            <input type="range" data-setting="highpass" min="50" max="2000" step="10" data-unit=" Hz" title="Cuts the low body of the sound: higher is thinner"></label>
+          <label class="sound-slider">Brightness <output></output>
+            <input type="range" data-setting="brightness" min="1000" max="10000" step="50" data-unit=" Hz" title="Low-pass cutoff the timbre moves around"></label>
+          <label class="sound-slider">Big fly pitch <output></output>
+            <input type="range" data-setting="bigFly" min="0.5" max="1" step="0.05" data-unit="×" title="Big (two-player) flies beat their wings this much slower"></label>
+        </div>
+        <div>
+          <h3>Behaviour</h3>
+          <label class="sound-slider">Restlessness <output></output>
+            <input type="range" data-setting="restlessness" min="0" max="1" step="0.01" title="Master amount of irregularity"></label>
+          <label class="sound-slider">Behaviour speed <output></output>
+            <input type="range" data-setting="behaviorSpeed" min="0.1" max="3" step="0.05" data-unit="×" title="How quickly the buzz changes"></label>
+          <label class="sound-slider">Wingbeat drift <output></output>
+            <input type="range" data-setting="pitchDrift" min="0" max="0.12" step="0.002" data-unit="%" data-scale="100" title="Largest wander in wingbeat pitch"></label>
+          <label class="sound-slider">Loudness flutter <output></output>
+            <input type="range" data-setting="intensityFlutter" min="0" max="1" step="0.01" title="How unsteady the loudness is"></label>
+          <label class="sound-slider">Timbre drift <output></output>
+            <input type="range" data-setting="timbreDrift" min="0" max="4000" step="50" data-unit=" Hz" title="How far the brightness wanders on its own"></label>
+          <label class="sound-slider">Burstiness <output></output>
+            <input type="range" data-setting="burstiness" min="0" max="1" step="0.01" title="Occasional sudden lurches in pitch and loudness"></label>
+        </div>
+        <div>
+          <h3>Position</h3>
+          <label class="sound-slider">Near / far <output></output>
+            <input type="range" data-setting="distanceAmount" min="0" max="1" step="0.01" title="How much each fly seems to come close (louder, brighter) and drift away"></label>
+          <label class="sound-slider">Near brightness <output></output>
+            <input type="range" data-setting="distanceBrightness" min="0" max="5000" step="50" data-unit=" Hz" title="How much brighter a near fly sounds"></label>
+          <label class="sound-slider">Pan width <output></output>
+            <input type="range" data-setting="panWidth" min="0" max="1" step="0.01" title="Left/right spread, from where each fly is across the sets"></label>
+          <label class="sound-slider">Volume <output></output>
+            <input type="range" data-setting="volume" min="0" max="0.25" step="0.005" title="Each fly's level"></label>
+        </div>
+      </div>
+      <p class="audio-status"></p>
+    </section>
+
+    <section id="swarm" class="panel" role="tabpanel" hidden>
+      <div class="row">
+        <!-- <p style="flex:1">How flies move while they hover round a trap. Changes apply straight away, even to flies already there.</p> -->
+        <select class="preset" title="Pick a starting style, then fine-tune it below" style="width:auto"></select>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+          <label class="sound-slider">Speed <output></output>
+            <input type="range" data-setting="speed" min="0.2" max="5" step="0.1" data-unit=" fly/s" title="Typical speed round the trap, in fly lengths a second"></label>
+          <label class="sound-slider">Speed changes <output></output>
+            <input type="range" data-setting="speedVar" min="0" max="1" step="0.05" title="How much faster or slower each stretch of flying is"></label>
+          <label class="sound-slider">Change every <output></output>
+            <input type="range" data-setting="changeSec" min="0.2" max="5" step="0.1" data-unit=" s" title="How often a fly picks a new speed and direction (each time is randomised around this)"></label>
+          <label class="sound-slider">Turn back <output></output>
+            <input type="range" data-setting="reverse" min="0" max="1" step="0.05" title="Chance of reversing direction at each change"></label>
+          <label class="sound-slider">Dashes <output></output>
+            <input type="range" data-setting="darts" min="0" max="1" step="0.05" title="Chance of a sudden quick dash at each change"></label>
+          <label class="sound-slider">Dash speed <output></output>
+            <input type="range" data-setting="dartBoost" min="1.5" max="10" step="0.5" data-unit="×" title="How much faster a dash is than the typical speed"></label>
+          <label class="sound-slider">Roam <output></output>
+            <input type="range" data-setting="roam" min="0" max="1" step="0.05" title="How far flies wander over the trap's surface: 0 stays on the trap, 1 goes anywhere on it"></label>
+          <label class="sound-slider">Roam every <output></output>
+            <input type="range" data-setting="roamSec" min="0.5" max="10" step="0.5" data-unit=" s" title="How often a fly heads somewhere new (shorter is faster roaming)"></label>
+          <label class="sound-slider">In &amp; out <output></output>
+            <input type="range" data-setting="radiusVar" min="0" max="1.5" step="0.05" title="How far in towards and out from the point it circles a fly drifts"></label>
+          <label class="sound-slider">Buzz <output></output>
+            <input type="range" data-setting="jitter" min="0" max="1" step="0.05" title="Fast jittery shaking on top of the flight"></label>
+      </div>
+    </section>
+    <section id="tones" class="panel" role="tabpanel" hidden>
+      <div class="row">
+        <label class="check" style="flex:1"><input type="checkbox" data-setting="on"> Play a tone when a round starts and ends</label>
+        <button id="tone-start-test">▶ Start tone</button>
+        <button id="tone-end-test">▶ End tone</button>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+        <label class="sound-slider">Volume <output></output>
+          <input type="range" data-setting="volume" min="0" max="0.5" step="0.01" title="Loudness of both tones"></label>
+      </div>
+      <p class="audio-status"></p>
+    </section>
+
+    <section id="music" class="panel" role="tabpanel" hidden>
+      <div class="row">
+        <label class="check" style="flex:1"><input type="checkbox" data-setting="on"> <span>Play music: <span id="music-name"></span></span></label>
+        <button id="music-play"></button>
+        <button class="reset">Reset</button>
+      </div>
+      <div class="cols">
+        <label class="sound-slider">Volume <output></output>
+          <input type="range" data-setting="volume" min="0" max="1" step="0.01" data-scale="100" data-unit="%"></label>
+        <label class="sound-slider">When it plays
+          <select id="music-mode" style="margin-top:2px">
+            <option value="song">Whole song, looping from Play until Stop</option>
+            <option value="timer">During rounds: from a start time, for as long as the timer</option>
+            <option value="section">During rounds: between a start and a stop time</option>
+          </select></label>
+      </div>
+      <div class="music-time" data-time="start">
+        <span>Start</span>
+        <input type="range" min="0" step="0.5" aria-label="Start time">
+        <input type="text" aria-label="Start time, minutes:seconds" title="Minutes:seconds, e.g. 1:23.5">
+      </div>
+      <div class="music-time" data-time="stop">
+        <span>Stop</span>
+        <input type="range" min="0" step="0.5" aria-label="Stop time">
+        <input type="text" aria-label="Stop time, minutes:seconds" title="Minutes:seconds, e.g. 1:23.5">
+      </div>
+      <label class="check" style="margin-top:14px"><input type="checkbox" data-setting="crush"> Bitcrusher: an 8-bit sound, like the round tones</label>
+      <div class="cols" id="music-crush">
+        <label class="sound-slider">Bits <output></output>
+          <input type="range" data-setting="crushBits" min="2" max="12" step="1" title="Fewer is grittier"></label>
+        <label class="sound-slider">Sample rate <output></output>
+          <input type="range" data-setting="crushRate" min="1000" max="22000" step="500" data-scale="0.001" data-unit=" kHz" title="Lower is duller and more metallic"></label>
+        <label class="sound-slider">Mix <output></output>
+          <input type="range" data-setting="crushMix" min="0" max="1" step="0.01" data-scale="100" data-unit="%" title="How much of the crushed sound to blend in"></label>
+      </div>
+      <p id="music-summary" style="margin-top:12px"></p>
+      <p id="music-status" style="margin-top:6px"></p>
+    </section>
+  </dialog>
+
   <script src="shared.js"></script>
   <script src="game.js"></script>
+  <script src="music.js"></script>
   <script src="editor.js"></script>
   <script src="geometry.js"></script>
+  <script src="settings.js"></script>
 </body>
 </html>

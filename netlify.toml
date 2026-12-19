@@ -10,14 +10,3 @@
   [headers.values]
     Permissions-Policy = "camera=(self)"
     X-Content-Type-Options = "nosniff"
-
-# Let the browser cache vendored libraries and marker images.
-[[headers]]
-  for = "/vendor/*"
-  [headers.values]
-    Cache-Control = "public, max-age=604800"
-
-[[headers]]
-  for = "/aruco/*"
-  [headers.values]
-    Cache-Control = "public, max-age=604800"

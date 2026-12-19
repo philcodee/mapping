@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>High Scores · Projection Mapping</title>
+  <style>
+    /* This page's own styles only (style.css isn't loaded, so nothing here
+       reaches the other pages). Text is drawn in the game's 3×5 pixel font
+       by scores.js; colours are the projected scoreboard's blue on black. */
+    :root {
+      --blue: #2b3bff;     /* WIDGET_TEXT in shared.js */
+      --blue-hi: #6474ff;  /* lifted a little to read on a laptop screen */
+      --blue-dark: #141c80;
+      --blue-lt: #aab4ff;  /* the brightest: names and scores */
+      --px: 4px;           /* one border pixel */
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      background-color: #05060b;
+      background-image:
+        linear-gradient(rgba(43, 59, 255, 0.07) 2px, transparent 2px),
+        linear-gradient(90deg, rgba(43, 59, 255, 0.07) 2px, transparent 2px);
+      background-size: 40px 40px;
+      color: var(--blue-lt);
+      font: 14px system-ui, sans-serif;
+    }
+    canvas.pix { display: block; image-rendering: pixelated; }
+    img.sprite { image-rendering: pixelated; display: block; }
+
+    .wrap { max-width: 760px; margin: 0 auto; padding: 36px 24px 48px; }
+
+    /* A box with notched pixel corners, like a sprite's outline. */
+    .box {
+      background: #0a0c1a;
+      margin: var(--px);
+      box-shadow:
+        0 calc(-1 * var(--px)) 0 0 var(--c, var(--blue)),
+        0 var(--px) 0 0 var(--c, var(--blue)),
+        calc(-1 * var(--px)) 0 0 0 var(--c, var(--blue)),
+        var(--px) 0 0 0 var(--c, var(--blue)),
+        0 0 0 var(--px) #05060b inset;
+    }
+
+    header.title { display: flex; align-items: center; justify-content: center; gap: 22px; margin-bottom: 14px; }
+    header.title canvas { filter: drop-shadow(5px 5px 0 var(--blue-dark)); }
+    .fly { width: 68px; height: 68px; animation: hover 0.9s steps(2) infinite; }
+    .fly.right { animation-delay: -0.45s; }
+    @keyframes hover { 0% { transform: translateY(0); } 100% { transform: translateY(-8px); } }
+
+    .hint { display: flex; justify-content: center; margin-bottom: 26px; opacity: 0.85; }
+
+    /* A score waiting for initials. */
+    #pending { display: flex; flex-direction: column; gap: 18px; margin-bottom: 30px; }
+    .entry { --c: var(--blue-hi); display: flex; align-items: center; gap: 22px; padding: 18px 22px; }
+    .entry .left { display: flex; flex-direction: column; gap: 10px; }
+    .entry .spacer { flex: 1; }
+
+    .name { position: relative; display: flex; gap: 12px; cursor: text; }
+    .name .slot { padding: 6px 4px 8px; border-bottom: 5px solid var(--blue-dark); }
+    .name.focus .slot.cur { border-bottom-color: var(--blue-hi); }
+    .name input {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      opacity: 0; border: 0; padding: 0; font-size: 16px; cursor: text;
+    }
+
+    button.pbtn {
+      --c: var(--blue);
+      font: inherit; color: inherit; cursor: pointer;
+      border: 0; padding: 10px 14px; background: #10143a;
+      margin: var(--px);
+      box-shadow:
+        0 calc(-1 * var(--px)) 0 0 var(--c), 0 var(--px) 0 0 var(--c),
+        calc(-1 * var(--px)) 0 0 0 var(--c), var(--px) 0 0 0 var(--c);
+    }
+    button.pbtn:hover { background: #1b2160; }
+    button.pbtn:active { transform: translate(2px, 2px); }
+    button.pbtn.go { --c: var(--blue-hi); background: #1b2160; }
+    button.pbtn.go:hover { background: #252c7a; }
+    button.pbtn.quiet { background: none; box-shadow: none; padding: 6px; margin: 0; opacity: 0.5; }
+    button.pbtn.quiet:hover { opacity: 1; background: none; }
+
+    /* The board. */
+    #board { padding: 18px 22px 12px; }
+    .head, .row {
+      display: grid; grid-template-columns: 64px 1fr auto 74px 30px;
+      align-items: center; gap: 14px;
+    }
+    .head { padding-bottom: 12px; border-bottom: 4px solid var(--blue-dark); }
+    .row { padding: 12px 0; border-bottom: 4px dashed #141833; }
+    .row:last-child { border-bottom: 0; }
+    .row .score { justify-self: end; }
+    .row .time { justify-self: end; opacity: 0.6; }
+    .row .ini { display: flex; align-items: center; gap: 14px; }
+    .row .ini img { width: 34px; height: 34px; }
+    .row.fresh { background: #141a4a; margin: 0 -10px; padding-left: 10px; padding-right: 10px; }
+    .head .score, .head .time { justify-self: end; }
+    #board-empty { display: flex; justify-content: center; padding: 30px 0 24px; opacity: 0.6; }
+    #board-empty[hidden] { display: none; }
+
+    .tools { display: flex; gap: 14px; justify-content: center; margin-top: 30px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="title">
+      <img class="sprite fly" src="art/fly.svg" alt="">
+      <span id="title"></span>
+      <img class="sprite fly right" src="art/fly.svg" alt="">
+    </header>
+    <div class="hint" id="hint"></div>
+
+    <div id="pending"></div>
+
+    <div id="board" class="box">
+      <div class="head">
+        <span data-pix="RANK" data-s="3"></span>
+        <span data-pix="NAME" data-s="3"></span>
+        <span class="score" data-pix="SCORE" data-s="3"></span>
+        <span class="time" data-pix="TIME" data-s="3"></span>
+        <span></span>
+      </div>
+      <div id="rows"></div>
+      <div id="board-empty"></div>
+    </div>
+
+    <div class="tools">
+      <button id="clear" class="pbtn go" title="Delete every score" data-pix="CLEAR ALL" data-s="3"></button>
+    </div>
+  </div>
+
+  <script src="scores.js"></script>
+</body>
+</html>
